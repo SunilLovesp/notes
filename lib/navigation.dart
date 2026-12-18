@@ -6,6 +6,7 @@ import 'features/collections/collection_detail_screen.dart';
 import 'features/collections/collection_sheet.dart';
 import 'features/notes/note_editor_screen.dart';
 import 'features/quick_create/quick_create_sheet.dart';
+import 'features/search/search_engine.dart';
 import 'features/search/search_screen.dart';
 import 'features/tasks/task_sheet.dart';
 import 'features/templates/templates_screen.dart';
@@ -82,24 +83,25 @@ Future<void> openCollection(BuildContext context, Collection c) =>
 Future<Collection?> createCollection(BuildContext context, {String? parentId}) =>
     showAppSheet<Collection>(context, builder: (_) => CollectionSheet(parentId: parentId));
 
-Future<void> openSearch(BuildContext context, {String query = ''}) => Navigator.of(context, rootNavigator: true).push(
-  PageRouteBuilder(
-    opaque: false,
-    transitionDuration: const Duration(milliseconds: 280),
-    reverseTransitionDuration: const Duration(milliseconds: 220),
-    pageBuilder: (_, _, _) => SearchScreen(initialQuery: query),
-    transitionsBuilder: (_, a, _, child) => FadeTransition(
-      opacity: CurvedAnimation(parent: a, curve: Curves.easeOut),
-      child: SlideTransition(
-        position: Tween(
-          begin: const Offset(0, 0.03),
-          end: Offset.zero,
-        ).animate(CurvedAnimation(parent: a, curve: Curves.easeOutCubic)),
-        child: child,
+Future<void> openSearch(BuildContext context, {String query = '', SearchOptions? options}) =>
+    Navigator.of(context, rootNavigator: true).push(
+      PageRouteBuilder(
+        opaque: false,
+        transitionDuration: const Duration(milliseconds: 280),
+        reverseTransitionDuration: const Duration(milliseconds: 220),
+        pageBuilder: (_, _, _) => SearchScreen(initialQuery: query, initialOptions: options),
+        transitionsBuilder: (_, a, _, child) => FadeTransition(
+          opacity: CurvedAnimation(parent: a, curve: Curves.easeOut),
+          child: SlideTransition(
+            position: Tween(
+              begin: const Offset(0, 0.03),
+              end: Offset.zero,
+            ).animate(CurvedAnimation(parent: a, curve: Curves.easeOutCubic)),
+            child: child,
+          ),
+        ),
       ),
-    ),
-  ),
-);
+    );
 
 /// The template gallery (full screen above the tabs).
 Future<void> openTemplates(BuildContext context, {String? collectionId}) => Navigator.of(

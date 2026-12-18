@@ -27,12 +27,15 @@ abstract final class Palette {
 enum AccentColor {
   sage('Sage', Palette.sage, Color(0xFF7FA793)),
   blue('Muted Blue', Palette.mutedBlue, Color(0xFF8CA3C0)),
-  sand('Sand', Color(0xFFA8916A), Palette.sand),
-  clay('Clay', Color(0xFFB0705A), Color(0xFFD29A85)),
-  plum('Plum', Color(0xFF7D6488), Color(0xFFAB93B6)),
-  charcoal('Charcoal', Palette.charcoal, Color(0xFFD9D4CA));
+  charcoal('Charcoal', Palette.charcoal, Color(0xFFD9D4CA)),
+  sand('Sand', Color(0xFFA8916A), Palette.sand, plus: true),
+  clay('Clay', Color(0xFFB0705A), Color(0xFFD29A85), plus: true),
+  plum('Plum', Color(0xFF7D6488), Color(0xFFAB93B6), plus: true);
 
-  const AccentColor(this.label, this.light, this.dark);
+  const AccentColor(this.label, this.light, this.dark, {this.plus = false});
+
+  /// Part of Notes Plus.
+  final bool plus;
 
   final String label;
   final Color light;
@@ -54,6 +57,9 @@ enum ThemeTone {
   const ThemeTone(this.label, this.lightBg, this.lightCard, this.lightLine, this.darkBg, this.darkCard);
   final String label;
   final Color lightBg, lightCard, lightLine, darkBg, darkCard;
+
+  /// Tones other than Warm are part of Notes Plus.
+  bool get plus => this != ThemeTone.warm;
 }
 
 /// Semantic colours that aren't covered by [ColorScheme], exposed as a theme extension.

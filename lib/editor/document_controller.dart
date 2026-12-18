@@ -206,6 +206,14 @@ class DocumentController extends ChangeNotifier implements BlockTextHost {
     history.value++;
   }
 
+  /// Replaces the whole document (e.g. restoring a saved version) as one undoable step.
+  void replaceAll(List<Block> next) {
+    _checkpoint();
+    final copies = [for (final b in next) b.copy()];
+    if (copies.isEmpty) copies.add(Block.text(BlockType.paragraph));
+    _restore(_Snapshot(copies, null, null));
+  }
+
   void _restore(_Snapshot s) {
     _group = null;
     slash = null;

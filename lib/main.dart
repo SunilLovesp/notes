@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -12,11 +13,13 @@ import 'navigation.dart';
 import 'services/attachments.dart';
 import 'services/reminders.dart';
 import 'app_providers.dart';
+import 'premium/plus.dart';
 import 'security/secure_store.dart';
 import 'services/backup.dart';
 import 'services/native_bridge.dart';
 import 'sync/sync_engine.dart';
 import 'state/settings_store.dart';
+import 'state/version_history.dart';
 import 'state/workspace_storage.dart';
 import 'state/workspace_store.dart';
 
@@ -39,7 +42,8 @@ Future<void> main() async {
   await Backups.init(supportDir);
   final secure = KeychainStore();
   final settings = SettingsStore(prefs, secure: secure);
-  final workspace = WorkspaceStore(storage)..ensureDefaultCollections();
+  final history = VersionHistory(FileWorkspaceStorage(supportDir, name: 'versions.json'));
+  final workspace = WorkspaceStore(storage, history: history)..ensureDefaultCollections();
   if (workspace.notes.isNotEmpty || workspace.tasks.isNotEmpty) workspace.ensureDefaultCategories();
 
   // Reminders as local notifications. Tapping one opens its task or note (after launch if
@@ -76,12 +80,17 @@ Future<void> main() async {
   _protectFiles(supportDir);
   if (settings.autoBackup) Backups.autoSnapshot(workspace);
 
+  final plus = PlusStore(prefs, NativeStoreBackend())..refresh();
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(['Roboto'], await rootBundle.loadString('assets/fonts/Roboto_LICENSE.txt'));
+  });
+
   final sync = SyncEngine(store: workspace, transport: CloudKitTransport());
   if (settings.iCloudSync) sync.setEnabled(true);
 
   runApp(
     MultiProvider(
-      providers: appProviders(settings: settings, workspace: workspace, sync: sync, secure: secure),
+      providers: appProviders(settings: settings, workspace: workspace, sync: sync, secure: secure, plus: plus),
       child: const NotesApp(),
     ),
   );
@@ -106,7 +115,12 @@ Future<void> applyPendingNotificationActions(WorkspaceStore workspace) async {
 /// background handler may need to write them while the phone is locked. Temporary shared copies
 /// of attachments are removed.
 Future<void> _protectFiles(String supportDir) async {
-  for (final p in ['$supportDir/workspace.json', '$supportDir/attachments', '$supportDir/backups']) {
+  for (final p in [
+    '$supportDir/workspace.json',
+    '$supportDir/versions.json',
+    '$supportDir/attachments',
+    '$supportDir/backups',
+  ]) {
     await NativeBridge.protectFile(p);
   }
   await NativeBridge.protectFile('$supportDir/pending_actions', level: 'untilFirstAuth');

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/haptics.dart';
+import '../premium/paywall.dart';
+import '../premium/plus.dart';
 import '../state/settings_store.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
@@ -160,50 +162,59 @@ class _ModeCard extends StatelessWidget {
 
 /// Row of accent colour swatches.
 class AccentPicker extends StatelessWidget {
-  const AccentPicker({super.key});
+  const AccentPicker({super.key, this.includePlus = true});
+
+  /// Whether to offer Notes Plus accents (off during onboarding).
+  final bool includePlus;
 
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsStore>();
     final c = context.colors;
     final brightness = Theme.of(context).brightness;
+    final isPlus = context.watch<PlusStore?>()?.isPlus ?? false;
     return Wrap(
       spacing: 14,
       runSpacing: 12,
       children: [
         for (final a in AccentColor.values)
-          Semantics(
-            selected: settings.accent == a,
-            button: true,
-            label: '${a.label} accent',
-            excludeSemantics: true,
-            child: GestureDetector(
-              onTap: () {
-                Haptics.selection();
-                settings.setAccent(a);
-              },
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                width: 40,
-                height: 40,
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: settings.accent == a ? a.resolve(brightness) : Colors.transparent,
-                    width: 2,
-                  ),
-                ),
-                child: Container(
+          if (includePlus || !a.plus)
+            Semantics(
+              selected: settings.accent == a,
+              button: true,
+              label: '${a.label} accent${a.plus && !isPlus ? ', Notes Plus' : ''}',
+              excludeSemantics: true,
+              child: GestureDetector(
+                onTap: () async {
+                  Haptics.selection();
+                  if (a.plus && !await requirePlus(context, PlusFeature.themes)) return;
+                  settings.setAccent(a);
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  width: 40,
+                  height: 40,
+                  padding: const EdgeInsets.all(3),
                   decoration: BoxDecoration(
-                    color: a.resolve(brightness),
                     shape: BoxShape.circle,
-                    border: Border.all(color: c.cardBorder, width: 0.5),
+                    border: Border.all(
+                      color: settings.accent == a ? a.resolve(brightness) : Colors.transparent,
+                      width: 2,
+                    ),
+                  ),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: a.resolve(brightness),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: c.cardBorder, width: 0.5),
+                    ),
+                    child: a.plus && !isPlus
+                        ? const Icon(CupertinoIcons.lock_fill, size: 13, color: Color(0xEEFFFFFF))
+                        : null,
                   ),
                 ),
               ),
             ),
-          ),
       ],
     );
   }

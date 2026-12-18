@@ -10,15 +10,26 @@ import '../models/models.dart';
 import '../security/note_crypto.dart';
 import '../services/reminders.dart';
 import 'templates.dart';
+import 'version_history.dart';
 import 'workspace_storage.dart';
 
 /// Holds all notes, tasks, collections and activity for the current workspace.
 /// Data is stored locally as JSON; frequent edits (typing) are batched so the editor stays smooth,
 /// and [flush] writes immediately (called when leaving the editor and when the app is backgrounded).
 class WorkspaceStore extends ChangeNotifier {
-  WorkspaceStore(this._storage) {
+  WorkspaceStore(this._storage, {VersionHistory? history})
+    : history = history ?? VersionHistory(MemoryWorkspaceStorage()) {
     _load();
+    _retainHistory();
   }
+
+  void _retainHistory() => history.retainOnly({
+    for (final n in notes)
+      if (!n.locked) n.id,
+  });
+
+  /// Version history of notes (device-local).
+  final VersionHistory history;
 
   static const _maxActivity = 40;
   static const _batchDelay = Duration(milliseconds: 300);
@@ -46,6 +57,9 @@ class WorkspaceStore extends ChangeNotifier {
   final List<Tag> tags = [];
   final List<NoteTemplate> customTemplates = [];
 
+  /// Saved searches ("smart lists").
+  final List<SavedSearch> savedSearches = [];
+
   /// Built-in templates followed by the user's own.
   List<NoteTemplate> get templates => [...builtInTemplates, ...customTemplates];
 
@@ -65,6 +79,7 @@ class WorkspaceStore extends ChangeNotifier {
       tags.addAll(list('tags').map(Tag.fromJson));
       syncState = (j['sync'] as Map?)?.cast<String, Object?>() ?? {};
       customTemplates.addAll(list('templates').map(NoteTemplate.fromJson));
+      savedSearches.addAll(list('searches').map(SavedSearch.fromJson));
       _defaultCategoriesCreated = j['defaultCategories'] == true;
       rootSort = FolderSort.values.asNameMap()[j['rootSort']] ?? FolderSort.manual;
       _defaultsCreated = j['defaultCollections'] == true;
@@ -121,6 +136,7 @@ class WorkspaceStore extends ChangeNotifier {
     'categories': categories.map((e) => e.toJson()).toList(),
     'tags': tags.map((e) => e.toJson()).toList(),
     'templates': customTemplates.map((e) => e.toJson()).toList(),
+    'searches': savedSearches.map((e) => e.toJson()).toList(),
     'defaultCategories': _defaultCategoriesCreated,
     'rootSort': rootSort.name,
     'defaultCollections': _defaultsCreated,
@@ -175,6 +191,8 @@ class WorkspaceStore extends ChangeNotifier {
   void lockNote(Note n, Uint8List key, {bool keepOpen = false}) {
     noteKey = key;
     n.locked = true;
+    // Plain-text versions would defeat the lock.
+    history.forget(n.id);
     _unsealed.add(n.id);
     _refreshCiphers();
     if (keepOpen) {
@@ -281,11 +299,15 @@ class WorkspaceStore extends ChangeNotifier {
     customTemplates
       ..clear()
       ..addAll(other.customTemplates);
+    savedSearches
+      ..clear()
+      ..addAll(other.savedSearches);
     rootSort = other.rootSort;
     _defaultsCreated = other._defaultsCreated;
     _defaultCategoriesCreated = other._defaultCategoriesCreated;
     syncState = {};
     ensureDefaultCollections();
+    _retainHistory();
     _changed(immediate: true);
     resyncReminders();
     return true;
@@ -309,6 +331,7 @@ class WorkspaceStore extends ChangeNotifier {
       for (final t in tags) 'tag:${t.id}': t.toJson(),
       for (final c in categories) 'category:${c.id}': c.toJson(),
       for (final t in customTemplates) 'template:${t.id}': t.toJson(),
+      for (final s in savedSearches) 'search:${s.id}': s.toJson(),
     };
   }
 
@@ -359,6 +382,7 @@ class WorkspaceStore extends ChangeNotifier {
             ..clear()
             ..addAll(b.lockedFiles);
           _unsealed.remove(a.id);
+          if (b.locked) history.forget(a.id);
           a.replaceContent(b.blocks);
         });
       case 'task':
@@ -398,6 +422,8 @@ class WorkspaceStore extends ChangeNotifier {
             ..clear()
             ..addAll(b.blocks);
         });
+      case 'search':
+        upsert<SavedSearch>(savedSearches, (s) => s.id, SavedSearch.fromJson, (a, b) => a.assignFrom(b));
     }
   }
 
@@ -423,6 +449,7 @@ class WorkspaceStore extends ChangeNotifier {
   }
 
   void finishSyncBatch() {
+    _retainHistory();
     _changed(immediate: true);
     resyncReminders();
   }
@@ -441,6 +468,8 @@ class WorkspaceStore extends ChangeNotifier {
     sealAll();
     tags.clear();
     customTemplates.clear();
+    savedSearches.clear();
+    history.clear();
     _dirty = true;
     _save();
     notifyListeners();
@@ -811,6 +840,52 @@ class WorkspaceStore extends ChangeNotifier {
     return copies;
   }
 
+  // ---------- Smart lists ----------
+
+  SavedSearch addSavedSearch(SavedSearch s) {
+    s.name = s.name.trim().isEmpty ? 'Smart list' : s.name.trim();
+    savedSearches.add(s);
+    _changed(immediate: true);
+    return s;
+  }
+
+  void renameSavedSearch(SavedSearch s, String name) {
+    if (name.trim().isEmpty) return;
+    s.name = name.trim();
+    _changed(immediate: true);
+  }
+
+  /// Deletes a smart list (only the saved search — never any notes). Returns an undo.
+  VoidCallback deleteSavedSearch(SavedSearch s) {
+    final i = savedSearches.indexOf(s);
+    if (i < 0) return () {};
+    savedSearches.removeAt(i);
+    _changed(immediate: true);
+    return () {
+      savedSearches.insert(i.clamp(0, savedSearches.length), s);
+      _changed(immediate: true);
+    };
+  }
+
+  /// Creates a new note from a saved version of [source], next to it.
+  Note restoreVersionAsCopy(Note source, NoteVersion v) {
+    final now = DateTime.now();
+    final copy = Note(
+      id: newId(),
+      title: '${v.displayTitle} (restored)',
+      blocks: [for (final b in v.blocks) b.copy(newIdentity: true)],
+      emoji: source.emoji,
+      collectionId: source.collectionId,
+      tagIds: List.of(source.tagIds),
+      createdAt: now,
+      updatedAt: now,
+    );
+    notes.add(copy);
+    _log(ActivityKind.noteCreated, copy.id, copy.displayTitle);
+    _changed(immediate: true);
+    return copy;
+  }
+
   void setArchived(Iterable<Note> ns, bool archived) {
     for (final n in ns) {
       n.archived = archived;
@@ -843,6 +918,7 @@ class WorkspaceStore extends ChangeNotifier {
       reminders.sync('note:$id', null);
     }
     notes.removeWhere((n) => ids.contains(n.id));
+    ids.forEach(history.forget);
     for (final t in tasks) {
       t.noteIds.removeWhere(ids.contains);
     }
@@ -962,6 +1038,9 @@ class WorkspaceStore extends ChangeNotifier {
       isTask: true,
     );
   }
+
+  /// When a note's reminder fires next (accounting for repeats), or null.
+  DateTime? nextNoteReminder(Note n) => _noteReminder(n)?.nextFire;
 
   Reminder? _noteReminder(Note n) {
     if (!n.isActive || n.reminder == null) return null;

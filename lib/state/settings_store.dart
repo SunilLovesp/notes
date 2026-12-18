@@ -21,6 +21,9 @@ enum EditorFont {
   const EditorFont(this.label, this.family);
   final String label;
   final String? family;
+
+  /// Every font except the system font is part of Notes Plus.
+  bool get plus => this != EditorFont.system;
 }
 
 enum EditorSize {
@@ -50,6 +53,7 @@ class SettingsStore extends ChangeNotifier {
   }
 
   final SharedPreferences _prefs;
+  SharedPreferences get prefs => _prefs;
 
   /// Keychain for secrets (the Sign in with Apple account id). Null in tests.
   final SecureStore? secure;

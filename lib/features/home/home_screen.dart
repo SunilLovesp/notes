@@ -18,6 +18,8 @@ import '../templates/templates_screen.dart';
 import '../settings/data_pages.dart';
 import '../settings/settings_widgets.dart';
 import 'customize_dashboard_sheet.dart';
+import 'plus_widgets.dart';
+import '../../premium/plus.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -26,7 +28,8 @@ class HomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsStore>();
     final c = context.colors;
-    final sections = settings.visibleSections;
+    final isPlus = context.watch<PlusStore>().isPlus;
+    final sections = settings.visibleSections.where((s) => isPlus || !s.premium);
 
     return Scaffold(
       backgroundColor: c.background,
@@ -478,6 +481,31 @@ class _DashboardSectionView extends StatelessWidget {
                 );
               },
             ),
+          ],
+        );
+
+      case DashboardSection.writingStats:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            header(),
+            WritingStatsCard(store: store),
+          ],
+        );
+      case DashboardSection.weekAgenda:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            header(action: 'Tasks', onAction: () => _goTo(context, AppTab.tasks)),
+            WeekAgendaCard(store: store),
+          ],
+        );
+      case DashboardSection.rediscover:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            header(),
+            RediscoverCard(store: store),
           ],
         );
 

@@ -14,7 +14,7 @@ abstract class WorkspaceStorage {
 /// Stores the workspace in a file. Writes go to a temp file that is then renamed over the
 /// original, so a crash mid-write can never leave a half-written workspace behind.
 class FileWorkspaceStorage implements WorkspaceStorage {
-  FileWorkspaceStorage(String directory) : _file = File('$directory/workspace.json');
+  FileWorkspaceStorage(String directory, {String name = 'workspace.json'}) : _file = File('$directory/$name');
 
   final File _file;
 

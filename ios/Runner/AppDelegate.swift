@@ -6,6 +6,7 @@ import PDFKit
 import QuickLook
 import QuickLookThumbnailing
 import Security
+import StoreKit
 import UIKit
 import UserNotifications
 import VisionKit
@@ -53,6 +54,8 @@ final class NativeBridge: NSObject, FlutterPlugin {
     let bridge = NativeBridge()
     instance = bridge
     registrar.addMethodCallDelegate(bridge, channel: channel)
+    PlusStore.shared.channel = channel
+    PlusStore.shared.listenForUpdates()
   }
 
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -75,6 +78,12 @@ final class NativeBridge: NSObject, FlutterPlugin {
     case "cloudStatus": CloudSync.shared.status(result)
     case "cloudFetch": CloudSync.shared.fetch(args, result)
     case "cloudSave": CloudSync.shared.save(args, result)
+    case "setAppIcon": setAppIcon(args, result)
+    case "currentAppIcon": result(UIApplication.shared.alternateIconName)
+    case "storeProducts": PlusStore.shared.products(args, result)
+    case "storePurchase": PlusStore.shared.purchase(args, result)
+    case "storeEntitlements": PlusStore.shared.entitlements(result)
+    case "storeRestore": PlusStore.shared.restore(result)
     default: result(FlutterMethodNotImplemented)
     }
   }
@@ -534,6 +543,121 @@ final class CloudSync {
         }
       }
       db.add(op)
+    }
+  }
+}
+
+// MARK: - Alternate app icons
+
+extension NativeBridge {
+  fileprivate func setAppIcon(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    guard UIApplication.shared.supportsAlternateIcons else { return result(false) }
+    let name = args["name"] as? String  // nil = the default icon
+    UIApplication.shared.setAlternateIconName(name) { error in
+      DispatchQueue.main.async { result(error == nil) }
+    }
+  }
+}
+
+// MARK: - StoreKit 2 (Notes Plus)
+//
+// Products are configured in App Store Connect (or Notes.storekit for local testing from Xcode).
+// Entitlements come from Transaction.currentEntitlements, verified by StoreKit.
+
+final class PlusStore {
+  static let shared = PlusStore()
+  var channel: FlutterMethodChannel?
+  private var updates: Task<Void, Never>?
+  private var cache: [String: Product] = [:]
+
+  /// Purchases made elsewhere (Ask to Buy approvals, other devices, refunds) arrive here.
+  func listenForUpdates() {
+    updates = Task.detached {
+      for await update in Transaction.updates {
+        if case .verified(let t) = update { await t.finish() }
+        await MainActor.run { self.channel?.invokeMethod("entitlementsChanged", arguments: nil) }
+      }
+    }
+  }
+
+  func products(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    let ids = args["ids"] as? [String] ?? []
+    Task {
+      do {
+        let list = try await Product.products(for: ids)
+        var out: [[String: Any]] = []
+        for p in list {
+          cache[p.id] = p
+          var item: [String: Any] = ["id": p.id, "title": p.displayName, "price": p.displayPrice, "description": p.description]
+          if let sub = p.subscription {
+            item["period"] = sub.subscriptionPeriod.unit == .year ? "year" : (sub.subscriptionPeriod.unit == .month ? "month" : "week")
+            if let intro = sub.introductoryOffer, intro.paymentMode == .freeTrial {
+              let n = intro.period.value
+              let unit = intro.period.unit == .week ? "week" : (intro.period.unit == .day ? "day" : "month")
+              item["trial"] = "\(n) \(unit)\(n == 1 ? "" : "s")"
+            }
+          } else {
+            item["period"] = "lifetime"
+          }
+          out.append(item)
+        }
+        await MainActor.run { result(out) }
+      } catch {
+        await MainActor.run { result(FlutterError(code: "unavailable", message: nil, details: nil)) }
+      }
+    }
+  }
+
+  func purchase(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    guard let id = args["id"] as? String else { return result("failed") }
+    Task {
+      do {
+        let product: Product
+        if let p = cache[id] { product = p } else if let p = try await Product.products(for: [id]).first { product = p } else {
+          return await MainActor.run { result("failed") }
+        }
+        let outcome = try await product.purchase()
+        var status = "failed"
+        switch outcome {
+        case .success(let verification):
+          if case .verified(let t) = verification {
+            await t.finish()
+            status = "purchased"
+          }
+        case .userCancelled: status = "cancelled"
+        case .pending: status = "pending"
+        @unknown default: status = "failed"
+        }
+        await MainActor.run { result(status) }
+      } catch {
+        await MainActor.run { result("failed") }
+      }
+    }
+  }
+
+  private func currentEntitlements() async -> [[String: Any]] {
+    var out: [[String: Any]] = []
+    for await r in Transaction.currentEntitlements {
+      guard case .verified(let t) = r, t.revocationDate == nil else { continue }
+      var item: [String: Any] = ["id": t.productID]
+      if let exp = t.expirationDate { item["expires"] = exp.timeIntervalSince1970 * 1000 }
+      out.append(item)
+    }
+    return out
+  }
+
+  func entitlements(_ result: @escaping FlutterResult) {
+    Task {
+      let list = await currentEntitlements()
+      await MainActor.run { result(list) }
+    }
+  }
+
+  func restore(_ result: @escaping FlutterResult) {
+    Task {
+      try? await AppStore.sync()
+      let list = await currentEntitlements()
+      await MainActor.run { result(list) }
     }
   }
 }

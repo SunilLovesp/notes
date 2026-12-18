@@ -80,4 +80,22 @@ abstract final class NativeBridge {
       _call<Map<Object?, Object?>>('cloudFetch', {'token': token});
   static Future<Map<Object?, Object?>?> cloudSave(List<Map<String, Object?>> records, List<String> deletes) =>
       _call<Map<Object?, Object?>>('cloudSave', {'records': records, 'deletes': deletes});
+
+  // ---------- App icons & StoreKit ----------
+
+  /// Null restores the default icon. Returns whether it changed.
+  static Future<bool> setAppIcon(String? name) async => await _call<bool>('setAppIcon', {'name': name}) ?? false;
+  static Future<String?> currentAppIcon() => _call<String>('currentAppIcon');
+
+  static Future<List?> storeProducts(List<String> ids) => _call<List>('storeProducts', {'ids': ids});
+  static Future<String?> storePurchase(String id) => _call<String>('storePurchase', {'id': id});
+  static Future<List?> storeEntitlements() => _call<List>('storeEntitlements');
+  static Future<List?> storeRestore() => _call<List>('storeRestore');
+
+  /// Called when StoreKit reports a change (purchase elsewhere, refund, renewal).
+  static set onEntitlementsChanged(VoidCallback callback) {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'entitlementsChanged') callback();
+    });
+  }
 }

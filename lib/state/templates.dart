@@ -44,6 +44,7 @@ final List<NoteTemplate> builtInTemplates = [
     description: 'Goals, scope, milestones and risks',
     title: 'Project plan',
     builtIn: true,
+    premium: true,
     blocks: [
       _callout('🎯', 'One sentence: what does success look like?', color: 4),
       ...parseMarkdown('## Goals\n- \n\n## Scope\n- In: \n- Out: \n\n## Milestones'),
@@ -63,6 +64,7 @@ final List<NoteTemplate> builtInTemplates = [
     description: 'Priorities and a day-by-day plan for the week',
     title: 'Week of {{date}}',
     builtIn: true,
+    premium: true,
     blocks: [
       ...parseMarkdown('## Top 3 priorities\n1. \n2. \n3. '),
       for (final day in ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Weekend']) ...[
@@ -107,6 +109,7 @@ final List<NoteTemplate> builtInTemplates = [
     description: 'Cornell-style notes with questions and summary',
     title: 'Study notes',
     builtIn: true,
+    premium: true,
     blocks: [
       ...parseMarkdown('## Topic\n\n\n## Key questions\n- \n\n## Notes\n- '),
       Block.text(BlockType.toggle, 'Definitions'),
@@ -123,6 +126,7 @@ final List<NoteTemplate> builtInTemplates = [
     description: 'Itinerary, bookings and packing list',
     title: 'Trip to ',
     builtIn: true,
+    premium: true,
     blocks: [
       ...parseMarkdown('## Dates & bookings'),
       _table([
@@ -146,6 +150,7 @@ final List<NoteTemplate> builtInTemplates = [
     description: 'Track daily habits across the week',
     title: 'Habits · week of {{date}}',
     builtIn: true,
+    premium: true,
     blocks: [
       _callout('💪', 'Mark each day with ✓ when you complete the habit.', color: 4),
       _table([

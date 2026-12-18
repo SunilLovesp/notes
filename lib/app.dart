@@ -5,6 +5,8 @@ import 'features/onboarding/onboarding_flow.dart';
 import 'features/shell/app_shell.dart';
 import 'main.dart' show applyPendingNotificationActions;
 import 'navigation.dart';
+import 'premium/plus.dart';
+import 'theme/app_colors.dart';
 import 'security/app_lock.dart';
 import 'sync/sync_engine.dart';
 import 'state/settings_store.dart';
@@ -50,12 +52,16 @@ class _NotesAppState extends State<NotesApp> {
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsStore>();
+    // Plus themes apply only while Plus is active; otherwise the free defaults are used.
+    final isPlus = context.watch<PlusStore?>()?.isPlus ?? false;
+    final tone = isPlus || !settings.tone.plus ? settings.tone : ThemeTone.warm;
+    final accent = isPlus || !settings.accent.plus ? settings.accent : AccentColor.sage;
     return MaterialApp(
       title: 'Notes',
       debugShowCheckedModeBanner: false,
       themeMode: settings.themeMode,
-      theme: AppTheme.build(Brightness.light, settings.accent, settings.tone),
-      darkTheme: AppTheme.build(Brightness.dark, settings.accent, settings.tone),
+      theme: AppTheme.build(Brightness.light, accent, tone),
+      darkTheme: AppTheme.build(Brightness.dark, accent, tone),
       // The lock screen and app-switcher cover sit above every route, including sheets.
       builder: (context, child) => AppLockGate(child: child ?? const SizedBox.shrink()),
       themeAnimationDuration: const Duration(milliseconds: 300),

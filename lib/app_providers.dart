@@ -1,6 +1,8 @@
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 
+import 'premium/plus.dart';
+import 'state/version_history.dart';
 import 'security/app_lock.dart';
 import 'security/authenticator.dart';
 import 'security/note_lock.dart';
@@ -17,6 +19,7 @@ List<SingleChildWidget> appProviders({
   SyncEngine? sync,
   Authenticator? authenticator,
   SecureStore? secure,
+  PlusStore? plus,
 }) {
   final auth = authenticator ?? DeviceAuthenticator();
   return [
@@ -33,6 +36,8 @@ List<SingleChildWidget> appProviders({
       create: (_) => NoteLockService(secure: secure ?? KeychainStore(), auth: auth),
     ),
     Provider<Authenticator>.value(value: auth),
+    ChangeNotifierProvider<VersionHistory>.value(value: workspace.history),
+    ChangeNotifierProvider<PlusStore>(create: (_) => plus ?? PlusStore(settings.prefs, FakeStoreBackend())),
     Provider(create: (_) => AuthService()),
   ];
 }

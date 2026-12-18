@@ -7,6 +7,8 @@ import '../../editor/block_widgets.dart';
 import '../../editor/document_controller.dart';
 import '../../models/models.dart';
 import '../../navigation.dart';
+import '../../premium/paywall.dart';
+import '../../premium/plus.dart';
 import '../../state/workspace_store.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_theme.dart';
@@ -15,7 +17,10 @@ import '../../widgets/emoji_picker.dart';
 import '../notes/note_actions.dart';
 
 /// Opens a new note pre-filled from [t].
-Future<void> useTemplate(BuildContext context, NoteTemplate t, {String? collectionId}) {
+/// Advanced (Plus) templates ask for Plus first; everything else is free.
+Future<void> useTemplate(BuildContext context, NoteTemplate t, {String? collectionId}) async {
+  if (t.premium && !await requirePlus(context, PlusFeature.templates)) return;
+  if (!context.mounted) return;
   Haptics.medium();
   final note = context.read<WorkspaceStore>().createFromTemplate(t, collectionId: collectionId);
   return openNote(context, note, isNew: false);
@@ -141,6 +146,7 @@ class _TemplateCard extends StatelessWidget {
                     style: AppType.overline.copyWith(color: c.inkTertiary, fontSize: 10),
                   ),
                 ),
+                if (t.premium) ...[const SizedBox(width: 6), const PlusBadge()],
               ],
             ),
             const SizedBox(height: 10),
@@ -277,10 +283,15 @@ class _TemplatePreviewState extends State<_TemplatePreview> {
 }
 
 /// Saves [note] as a custom template, or edits an existing custom template.
-Future<void> showTemplateDetailsSheet(BuildContext context, {Note? note, NoteTemplate? existing}) => showAppSheet(
-  context,
-  builder: (_) => _TemplateDetails(note: note, existing: existing),
-);
+/// Saving new templates is part of Notes Plus; editing ones you already have is always free.
+Future<void> showTemplateDetailsSheet(BuildContext context, {Note? note, NoteTemplate? existing}) async {
+  if (existing == null && !await requirePlus(context, PlusFeature.templates)) return;
+  if (!context.mounted) return;
+  await showAppSheet(
+    context,
+    builder: (_) => _TemplateDetails(note: note, existing: existing),
+  );
+}
 
 class _TemplateDetails extends StatefulWidget {
   const _TemplateDetails({this.note, this.existing});

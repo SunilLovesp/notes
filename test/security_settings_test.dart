@@ -242,8 +242,10 @@ void main() {
         await tester.tap(find.descendant(of: find.byType(CupertinoTabBar), matching: find.text('Settings')));
         await tester.pumpAndSettle();
         for (final page in [
+          'Notes Plus',
           'Appearance',
           'Themes',
+          'App Icon',
           'Typography',
           'Editor',
           'Sorting & Layout',

@@ -66,6 +66,7 @@ class ChoiceSection<T> extends StatelessWidget {
     required this.selected,
     required this.label,
     required this.onSelect,
+    this.trailing,
   });
 
   final String? header;
@@ -74,6 +75,9 @@ class ChoiceSection<T> extends StatelessWidget {
   final T selected;
   final String Function(T) label;
   final ValueChanged<T> onSelect;
+
+  /// Optional per-option trailing widget (e.g. a Plus badge).
+  final Widget? Function(T)? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -89,6 +93,7 @@ class ChoiceSection<T> extends StatelessWidget {
               icon: o == selected ? CupertinoIcons.checkmark_alt : CupertinoIcons.circle,
               iconColor: o == selected ? c.accent : c.inkTertiary,
               title: label(o),
+              trailing: trailing?.call(o),
               showChevron: false,
               onTap: () => onSelect(o),
             ),

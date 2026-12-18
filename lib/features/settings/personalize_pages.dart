@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 
 import '../../core/haptics.dart';
 import '../../models/models.dart';
+import '../../premium/paywall.dart';
+import '../../premium/plus.dart';
 import '../../state/settings_store.dart';
 import '../../state/workspace_store.dart';
 import '../../theme/app_colors.dart';
@@ -45,6 +47,7 @@ class ThemesPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final s = context.watch<SettingsStore>();
+    final isPlus = context.watch<PlusStore>().isPlus;
     final dark = Theme.of(context).brightness == Brightness.dark;
     return SettingsPage(
       title: 'Themes',
@@ -78,8 +81,9 @@ class ThemesPage extends StatelessWidget {
                   label: '${t.label} tone',
                   excludeSemantics: true,
                   child: GestureDetector(
-                    onTap: () {
+                    onTap: () async {
                       Haptics.selection();
+                      if (t.plus && !await requirePlus(context, PlusFeature.themes)) return;
                       s.setCustomization(tone: t);
                     },
                     child: AnimatedContainer(
@@ -116,12 +120,21 @@ class ThemesPage extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(height: 8),
-                          Text(
-                            t.label,
-                            style: AppType.subhead.copyWith(
-                              color: dark ? Palette.nightInk : Palette.charcoal,
-                              fontWeight: s.tone == t ? FontWeight.w700 : FontWeight.w500,
-                            ),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  t.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppType.subhead.copyWith(
+                                    color: dark ? Palette.nightInk : Palette.charcoal,
+                                    fontWeight: s.tone == t ? FontWeight.w700 : FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              if (t.plus && !isPlus) ...[const SizedBox(width: 6), const PlusBadge()],
+                            ],
                           ),
                         ],
                       ),
@@ -143,8 +156,10 @@ class TypographyPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final s = context.watch<SettingsStore>();
+    final isPlus = context.watch<PlusStore>().isPlus;
+    final font = s.effectiveFont(isPlus);
     final body = AppType.body.copyWith(
-      fontFamily: s.editorFont.family,
+      fontFamily: font.family,
       fontSize: 17 * s.editorSize.scale,
       height: s.lineSpacing.height,
       color: c.ink,
@@ -163,7 +178,7 @@ class TypographyPage extends StatelessWidget {
                   Text(
                     'A calm place for your thoughts',
                     style: AppType.title3.copyWith(
-                      fontFamily: s.editorFont.family,
+                      fontFamily: font.family,
                       fontSize: 20 * s.editorSize.scale,
                       color: c.ink,
                     ),
@@ -184,7 +199,11 @@ class TypographyPage extends StatelessWidget {
           options: EditorFont.values,
           selected: s.editorFont,
           label: (f) => f.label,
-          onSelect: (f) => s.setCustomization(font: f),
+          trailing: (f) => f.plus && !isPlus ? const PlusBadge() : null,
+          onSelect: (f) async {
+            if (f.plus && !await requirePlus(context, PlusFeature.fonts)) return;
+            s.setCustomization(font: f);
+          },
         ),
         ChoiceSection<EditorSize>(
           header: 'Note text size',

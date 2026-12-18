@@ -11,7 +11,10 @@ import '../../theme/app_theme.dart';
 import '../../widgets/common.dart';
 import '../../widgets/items.dart';
 import '../../widgets/large_title_page.dart';
+import '../../premium/paywall.dart';
+import '../../premium/plus.dart';
 import '../notes/note_actions.dart';
+import '../search/smart_lists.dart';
 import 'folder_actions.dart';
 import 'folder_row.dart';
 import 'organize_dnd.dart';
@@ -158,6 +161,37 @@ class _CollectionsScreenState extends State<CollectionsScreen> {
               );
             },
           ),
+          const SliverToBoxAdapter(child: SizedBox(height: 20)),
+          SliverToBoxAdapter(
+            child: SectionHeader('Smart lists', trailing: store.savedSearches.isEmpty ? const PlusBadge() : null),
+          ),
+          if (store.savedSearches.isEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(AppSpace.page, 0, AppSpace.page, 0),
+                child: Pressable(
+                  semanticLabel: 'About smart lists',
+                  onTap: () => _aboutSmartLists(context),
+                  child: AppCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Icon(CupertinoIcons.sparkles, color: c.accent),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'Save any search — like tag:work is:open — as a list that stays up to date.',
+                            style: AppType.subhead.copyWith(color: c.inkSecondary),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            )
+          else
+            SliverList.list(children: [for (final s in store.savedSearches) SmartListRow(search: s)]),
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(AppSpace.page, 16, AppSpace.page, 0),
@@ -171,6 +205,12 @@ class _CollectionsScreenState extends State<CollectionsScreen> {
         ],
       ],
     );
+  }
+
+  Future<void> _aboutSmartLists(BuildContext context) async {
+    if (!await requirePlus(context, PlusFeature.smartLists) || !context.mounted) return;
+    openSearch(context);
+    showAppSnackBar(context, 'Search for something, then tap the bookmark to save it');
   }
 
   Map<CustomSemanticsAction, VoidCallback> _moveActions(WorkspaceStore store, Collection folder) {

@@ -611,7 +611,7 @@ class _AppearancePage extends StatelessWidget {
           const SizedBox(height: 32),
           Text('ACCENT', style: AppType.overline.copyWith(color: c.inkTertiary)),
           const SizedBox(height: 12),
-          const AccentPicker(),
+          const AccentPicker(includePlus: false),
         ],
       ),
     );

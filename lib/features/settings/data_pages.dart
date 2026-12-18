@@ -8,9 +8,12 @@ import '../../core/format.dart';
 import '../../core/haptics.dart';
 import '../../models/models.dart';
 import '../../navigation.dart';
+import '../../premium/paywall.dart';
+import '../../premium/plus.dart';
 import '../../services/attachments.dart';
 import '../../services/backup.dart';
 import '../../services/native_bridge.dart';
+import '../../services/note_export.dart';
 import '../../state/settings_store.dart';
 import '../../state/workspace_store.dart';
 import '../../sync/sync_engine.dart';
@@ -301,6 +304,24 @@ class ExportPage extends StatelessWidget {
               icon: CupertinoIcons.square_arrow_up,
               title: 'Export all notes as Markdown',
               onTap: () => _share(context, () => Backups.exportMarkdownZip(store), 'export'),
+            ),
+          ],
+        ),
+        GroupedSection(
+          header: 'Notes Plus',
+          footer:
+              'HTML creates a small website of your notes — an index by collection and a page per note, with images '
+              'and attachments — that opens in any browser. To save a single note as a PDF, open it and choose '
+              'Export as PDF from the ⋯ menu.',
+          children: [
+            GroupedRow(
+              icon: CupertinoIcons.globe,
+              title: 'Export all notes as HTML',
+              trailing: const PlusBadge(),
+              onTap: () async {
+                if (!await requirePlus(context, PlusFeature.export) || !context.mounted) return;
+                await _share(context, () => exportHtmlZip(store), 'export');
+              },
             ),
           ],
         ),

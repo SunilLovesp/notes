@@ -552,6 +552,7 @@ class NoteTemplate {
     required this.blocks,
     this.builtIn = false,
     this.category = 'Custom',
+    this.premium = false,
   }) : id = id ?? newId();
 
   final String id;
@@ -564,6 +565,9 @@ class NoteTemplate {
   final List<Block> blocks;
   final bool builtIn;
   final String category;
+
+  /// Built-in advanced template that's part of Notes Plus. The user's own templates never are.
+  final bool premium;
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -614,9 +618,68 @@ enum DashboardSection {
   reminders('Upcoming reminders', 'The next reminders on your list'),
   collections('Collections', 'Folders and collections'),
   templates('Templates', 'Start from a template'),
-  activity('Recent activity', 'What changed lately');
+  activity('Recent activity', 'What changed lately'),
+  writingStats('Writing stats', 'Your notes and tasks over the past week', premium: true),
+  weekAgenda('This week', 'Due tasks and reminders for the next 7 days', premium: true),
+  rediscover('Rediscover', 'A note from your past, a new one each day', premium: true);
 
-  const DashboardSection(this.title, this.subtitle);
+  const DashboardSection(this.title, this.subtitle, {this.premium = false});
   final String title;
   final String subtitle;
+
+  /// Extra widgets that are part of Notes Plus.
+  final bool premium;
+}
+
+/// A saved search ("smart list"): a query plus filters, re-run live whenever it's opened.
+class SavedSearch {
+  SavedSearch({
+    String? id,
+    required this.name,
+    required this.query,
+    List<String>? types,
+    this.date = 'any',
+    this.pinned = false,
+    this.favorite = false,
+  }) : id = id ?? newId(),
+       types = types ?? [];
+
+  final String id;
+  String name;
+  String query;
+
+  /// Filter values by name (see `SearchOptions`).
+  List<String> types;
+  String date;
+  bool pinned;
+  bool favorite;
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    'query': query,
+    if (types.isNotEmpty) 'types': types,
+    if (date != 'any') 'date': date,
+    if (pinned) 'pinned': true,
+    if (favorite) 'favorite': true,
+  };
+
+  factory SavedSearch.fromJson(Map<String, Object?> j) => SavedSearch(
+    id: j['id'] as String?,
+    name: j['name'] as String? ?? 'Smart list',
+    query: j['query'] as String? ?? '',
+    types: ((j['types'] as List?) ?? const []).cast<String>(),
+    date: j['date'] as String? ?? 'any',
+    pinned: j['pinned'] == true,
+    favorite: j['favorite'] == true,
+  );
+
+  void assignFrom(SavedSearch o) {
+    name = o.name;
+    query = o.query;
+    types = List.of(o.types);
+    date = o.date;
+    pinned = o.pinned;
+    favorite = o.favorite;
+  }
 }

@@ -20,6 +20,13 @@ import '../tasks/linked_tasks.dart';
 import '../tags/tag_widgets.dart';
 import '../templates/templates_screen.dart';
 import '../../security/note_lock.dart';
+import '../../core/log.dart';
+import '../../premium/paywall.dart';
+import '../../services/native_bridge.dart';
+import '../../services/note_export.dart';
+import '../../premium/plus.dart';
+import '../../state/version_history.dart';
+import 'version_history_screen.dart';
 import '../../state/settings_store.dart';
 import 'note_actions.dart';
 import 'note_reminder_sheet.dart';
@@ -55,7 +62,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     super.initState();
     _store = context.read<WorkspaceStore>();
     _note = _store.note(widget.noteId)!;
-    _doc = DocumentController(_note.blocks, onChanged: () => _store.noteContentChanged(_note))
+    _doc = DocumentController(_note.blocks, onChanged: _contentChanged)
       ..markdownShortcuts = context.read<SettingsStore>().markdownShortcuts;
     _store.openNoteIds.add(_note.id);
     // A locked note closes when the app goes to the background, so it's re-encrypted.
@@ -65,6 +72,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
       },
     );
     _title = TextEditingController(text: _note.title);
+    // The note as it was before this editing session.
+    _store.history.record(_note);
     _scroll = ScrollController(initialScrollOffset: widget.isNew ? 0 : _note.scrollOffset);
     if (widget.isNew) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _titleFocus.requestFocus());
@@ -87,7 +96,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     if (_scroll.hasClients) _store.setScrollOffset(_note, _scroll.offset);
   }
 
+  void _contentChanged() {
+    _store.noteContentChanged(_note);
+    _store.history.record(_note, periodic: true);
+  }
+
   void _onPopped() {
+    _store.history.record(_note);
     _saveScroll();
     _store.openNoteIds.remove(_note.id);
     if (_note.locked) _store.sealNote(_note);
@@ -153,7 +168,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
         ('Add task for this note', () => createTask(context, linkNoteId: note.id), false),
         if (_store.tasksLinkedTo(note.id).isNotEmpty) ('Linked tasks', () => showLinkedTasks(context, note), false),
         ('Word count and info', _showInfo, false),
+        if (!note.locked) ('Version history', _openHistory, false),
         if (!note.locked) ('Share…', () => shareNote(context, note), false),
+        if (!note.locked) ('Export as PDF…', _exportPdf, false),
         ('Copy as text', _copyAll, false),
         if (!note.locked) ('Save as template', () => showTemplateDetailsSheet(context, note: note), false),
         ('Move to…', () => moveNotesWithPicker(context, [note]), false),
@@ -187,6 +204,49 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _exportPdf() async {
+    if (!await requirePlus(context, PlusFeature.export) || !mounted) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    _store.flush();
+    try {
+      final path = await exportNotePdf(_store, _note);
+      final shown = await NativeBridge.share(paths: [path]);
+      if (!shown && mounted) showAppSnackBar(context, 'PDF saved to $path');
+    } catch (e) {
+      logError('PDF export failed', e);
+      if (mounted) showAppSnackBar(context, 'Couldn\'t create the PDF');
+    }
+  }
+
+  Future<void> _openHistory() async {
+    if (!await requirePlus(context, PlusFeature.versionHistory) || !mounted) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    // Make sure the latest edits are in the list.
+    _store.history.record(_note);
+    await Navigator.of(context).push(
+      CupertinoPageRoute(
+        builder: (_) => VersionHistoryScreen(note: _note, onAction: _applyVersion),
+      ),
+    );
+  }
+
+  void _applyVersion(NoteVersion v, VersionAction action) {
+    switch (action) {
+      case VersionAction.restore:
+        // Keep what's there now as a version too, so restoring can itself be undone.
+        _store.history.record(_note);
+        _doc.replaceAll(v.blocks);
+        _title.text = v.title;
+        _store.updateNote(_note, title: v.title);
+        Haptics.medium();
+        showAppSnackBar(context, 'Restored version from ${Fmt.dayAndTime(v.at)}');
+      case VersionAction.restoreAsCopy:
+        final copy = _store.restoreVersionAsCopy(_note, v);
+        Haptics.medium();
+        showAppSnackBar(context, 'Saved as “${copy.displayTitle}”');
+    }
   }
 
   Future<void> _lockNote() async {
@@ -352,7 +412,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
           ),
         ),
         body: EditorPrefs(
-          fontFamily: settings.editorFont.family,
+          fontFamily: settings.effectiveFont(context.watch<PlusStore>().isPlus).family,
           scale: settings.editorSize.scale,
           lineHeight: settings.lineSpacing.height,
           spellCheck: settings.spellCheck,
@@ -484,7 +544,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                     hintStyle: AppType.title1.copyWith(color: c.inkTertiary.withValues(alpha: 0.6)),
                     isCollapsed: true,
                   ),
-                  onChanged: (v) => _store.updateNote(note, title: v.replaceAll('\n', ' ')),
+                  onChanged: (v) {
+                    _store.updateNote(note, title: v.replaceAll('\n', ' '));
+                    _store.history.record(note, periodic: true);
+                  },
                   onSubmitted: (_) => _titleSubmitted(),
                 ),
           const SizedBox(height: 12),

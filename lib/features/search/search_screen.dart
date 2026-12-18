@@ -15,11 +15,15 @@ import '../../widgets/items.dart';
 import '../tags/tag_widgets.dart';
 import '../templates/templates_screen.dart';
 import 'search_engine.dart';
+import 'smart_lists.dart';
 
 /// Global offline search with operators (tag:, folder:, type:, is:), filters, suggestions,
 /// recent searches and highlighted matches.
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key, this.initialQuery = ''});
+  const SearchScreen({super.key, this.initialQuery = '', this.initialOptions});
+
+  /// Filters to start with (e.g. from a smart list).
+  final SearchOptions? initialOptions;
 
   final String initialQuery;
 
@@ -30,7 +34,7 @@ class SearchScreen extends StatefulWidget {
 class _SearchScreenState extends State<SearchScreen> {
   late final _query = TextEditingController(text: widget.initialQuery);
   final _focus = FocusNode();
-  SearchOptions _options = const SearchOptions();
+  late SearchOptions _options = widget.initialOptions ?? const SearchOptions();
 
   @override
   void initState() {
@@ -59,6 +63,11 @@ class _SearchScreenState extends State<SearchScreen> {
     final text = _query.text;
     final cut = text.lastIndexOf(' ') + 1;
     _setQuery('${text.substring(0, cut)}$s${s.endsWith(':') ? '' : ' '}');
+  }
+
+  void _apply(SavedSearch s) {
+    setState(() => _options = optionsOf(s));
+    _setQuery(s.query);
   }
 
   void _remember() => context.read<SettingsStore>().addRecentSearch(_query.text);
@@ -96,6 +105,17 @@ class _SearchScreenState extends State<SearchScreen> {
                       onSubmitted: (_) => _remember(),
                     ),
                   ),
+                  if (!idle)
+                    CupertinoButton(
+                      padding: const EdgeInsets.only(left: 8),
+                      minimumSize: const Size(36, 44),
+                      onPressed: () => saveSmartList(context, _query.text, _options),
+                      child: Semantics(
+                        label: 'Save as smart list',
+                        excludeSemantics: true,
+                        child: Icon(CupertinoIcons.bookmark, size: 22, color: c.accent),
+                      ),
+                    ),
                   CupertinoButton(
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                     onPressed: () => Navigator.pop(context),
@@ -271,6 +291,13 @@ class _SearchScreenState extends State<SearchScreen> {
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.only(bottom: 40),
       children: [
+        if (store.savedSearches.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(AppSpace.page, 16, 8, 4),
+            child: Text('SMART LISTS', style: AppType.overline.copyWith(color: c.inkTertiary)),
+          ),
+          for (final s in store.savedSearches) SmartListRow(search: s, onOpen: () => _apply(s)),
+        ],
         if (settings.recentSearches.isNotEmpty) ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(AppSpace.page, 16, 8, 4),

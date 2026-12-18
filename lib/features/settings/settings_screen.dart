@@ -19,6 +19,7 @@ import '../tags/tags_screen.dart';
 import 'data_pages.dart';
 import 'notification_settings.dart';
 import 'personalize_pages.dart';
+import 'plus_pages.dart';
 import 'security_pages.dart';
 import 'settings_widgets.dart';
 
@@ -40,6 +41,7 @@ class SettingsScreen extends StatelessWidget {
       slivers: [
         const SliverToBoxAdapter(child: SizedBox(height: 12)),
         SliverToBoxAdapter(child: _AccountCard(onTap: () => go(const AccountPage()))),
+        const SliverToBoxAdapter(child: PlusCard()),
         SliverToBoxAdapter(
           child: GroupedSection(
             header: 'Personalize',
@@ -60,6 +62,7 @@ class SettingsScreen extends StatelessWidget {
                 value: s.tone.label,
                 onTap: () => go(const ThemesPage()),
               ),
+              GroupedRow(icon: CupertinoIcons.app, title: 'App Icon', onTap: () => go(const AppIconPage())),
               GroupedRow(
                 icon: CupertinoIcons.textformat_size,
                 title: 'Typography',

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/haptics.dart';
+import '../../premium/paywall.dart';
+import '../../premium/plus.dart';
 import '../../state/settings_store.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_theme.dart';
@@ -19,6 +21,7 @@ class CustomizeDashboardSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final settings = context.watch<SettingsStore>();
+    final isPlus = context.watch<PlusStore>().isPlus;
     final order = settings.dashboardOrder;
 
     return Column(
@@ -81,7 +84,8 @@ class CustomizeDashboardSheet extends StatelessWidget {
             ),
             itemBuilder: (context, i) {
               final s = order[i];
-              final visible = !settings.hiddenSections.contains(s);
+              final locked = s.premium && !isPlus;
+              final visible = !settings.hiddenSections.contains(s) && !locked;
               return Padding(
                 key: ValueKey(s),
                 padding: const EdgeInsets.only(bottom: 8),
@@ -106,7 +110,14 @@ class CustomizeDashboardSheet extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(s.title, style: AppType.headline.copyWith(color: c.ink)),
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(s.title, style: AppType.headline.copyWith(color: c.ink)),
+                                  ),
+                                  if (s.premium) ...[const SizedBox(width: 6), const PlusBadge()],
+                                ],
+                              ),
                               Text(s.subtitle, style: AppType.footnote.copyWith(color: c.inkSecondary)),
                             ],
                           ),
@@ -117,8 +128,9 @@ class CustomizeDashboardSheet extends StatelessWidget {
                         child: CupertinoSwitch(
                           value: visible,
                           activeTrackColor: c.accent,
-                          onChanged: (v) {
+                          onChanged: (v) async {
                             Haptics.selection();
+                            if (v && locked && !await requirePlus(context, PlusFeature.widgets)) return;
                             settings.setSectionVisible(s, v);
                           },
                         ),

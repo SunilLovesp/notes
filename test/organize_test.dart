@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notes/app.dart';
 import 'package:notes/app_providers.dart';
+import 'package:notes/premium/plus.dart';
 import 'package:notes/security/authenticator.dart';
 import 'package:notes/security/secure_store.dart';
 import 'package:notes/editor/block.dart';
@@ -339,6 +340,17 @@ void main() {
       await tester.tap(find.text('Habit Tracker'));
       await tester.pumpAndSettle();
       expect(find.text('Exercise'), findsOneWidget, reason: 'preview renders the table');
+      // Habit Tracker is an advanced (Plus) template: previewing is free, using it asks for Plus.
+      await tester.tap(find.text('Use template'));
+      await tester.pumpAndSettle();
+      expect(find.text('Not now'), findsOneWidget, reason: 'paywall shown');
+      await tester.tap(find.text('Not now'));
+      await tester.pumpAndSettle();
+      expect(store.notes.any((n) => n.title.startsWith('Habits · week of')), isFalse);
+
+      tester.element(find.byType(NotesApp)).read<PlusStore>().setDebugUnlock(true);
+      await tester.tap(find.text('Habit Tracker'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Use template'));
       await tester.pumpAndSettle();
       expect(store.notes.any((n) => n.title.startsWith('Habits · week of')), isTrue);

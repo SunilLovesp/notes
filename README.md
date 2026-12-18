@@ -138,13 +138,49 @@ Editor, Sorting & Layout, Notifications, Face ID & Locked Notes, Privacy, iCloud
 - List/grid toggle, plus **View options** for sort (last edited, created, title A–Z / Z–A) and filters
   (collection including sub-folders, last edited). Sort order and layout are remembered.
 
+### Notes Plus (`lib/premium/`)
+
+Freemium. **Always free:** writing and editing notes and tasks, collections, tags, search,
+reminders, attachments, Face ID and locked notes, iCloud sync, Markdown export and backups. Nothing
+a user created is ever locked away: if Plus ends, Plus themes/fonts/Home widgets fall back to the
+defaults (the choices are remembered), and existing templates and smart lists stay usable.
+
+Plus adds:
+
+- **Themes:** Paper, Sepia and Slate tones; Sand, Clay and Plum accents.
+- **App icons:** Midnight, Sage, Sand and Ocean (alternate icon sets in `Assets.xcassets`,
+  `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES`).
+- **Advanced templates:** Project Planner, Weekly Planner, Study Notes, Travel Planner, Habit
+  Tracker, and saving your own notes as templates.
+- **Version history** (`lib/state/version_history.dart`): versions are recorded on this device when
+  a note is opened and closed and every 10 minutes while editing (only when something changed), up
+  to 50 per note for 90 days, in `versions.json` with the same file protection as the workspace.
+  Locked notes are never recorded, and locking a note deletes its history. Restore (undoable) or
+  restore as a copy. Recording happens for everyone; browsing needs Plus.
+- **Home widgets:** Writing stats, This week (agenda), Rediscover.
+- **Advanced export:** a note as PDF (editor ⋯ menu; Roboto is bundled for this, emoji are left
+  out) and all notes as an HTML website zip (Settings › Export).
+- **Note fonts:** Serif, Classic, Humanist, Mono.
+- **Smart lists:** save a search (bookmark button in Search) — listed in Collections and Search,
+  synced like other data.
+
+Purchases use **StoreKit 2** (`PlusStore` in `AppDelegate.swift`; `PlusStore` in
+`lib/premium/plus.dart`): yearly with a 1-week free trial, monthly, and lifetime. Product IDs are
+`com.sunillovesp.notes.plus.{yearly,monthly,lifetime}`. Entitlements are re-checked at launch and on
+`Transaction.updates`; offline launches keep Plus until the cached expiry plus 3 days.
+
+- **Testing purchases locally:** in Xcode, *Product › Scheme › Edit Scheme › Run › Options ›
+  StoreKit Configuration* → `Notes.storekit`, then run from Xcode.
+- **Real sales** need the paid Apple Developer Program and the three products created in App Store
+  Connect with the same IDs.
+- **Trying Plus without a purchase:** debug builds have *Settings › Notes Plus › Unlock Plus for
+  testing*. For a release build on your own device, build with
+  `flutter run --release --dart-define=NOTES_PLUS_DEV_UNLOCK=true`. Never ship that flag.
+
 ## Setup still required in Xcode
 
 - **Sign in with Apple:** open `ios/Runner.xcworkspace`, select the Runner target →
   Signing & Capabilities → add **Sign In with Apple**, and pick a team whose App ID has it enabled.
   Without it, the button shows an error and Guest mode still works.
-- **iCloud sync:** the onboarding step and the Settings switch save the user's choice, but no data
-  is synced yet. Real sync needs the iCloud (CloudKit) capability plus a CloudKit bridge that
-  pushes and pulls the workspace JSON (`lib/services/sync_service.dart`).
-- **Reminders** are shown in the app but don't yet schedule system notifications
-  (e.g. with `flutter_local_notifications`).
+- **iCloud sync:** see *iCloud sync* above (needs the paid Developer Program).
+- **In-app purchases:** see *Notes Plus* above.
