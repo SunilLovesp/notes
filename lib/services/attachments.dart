@@ -26,8 +26,12 @@ abstract final class Attachments {
 
   /// Copies a picked file into app storage and returns its stored name and size.
   static Future<({String name, int size})> import(XFile source, {String? originalName}) async {
-    final base = (originalName ?? source.name).replaceAll(RegExp(r'[^\w.\- ]'), '_');
-    final name = '${newId()}_$base';
+    // Stored under a random id (the display name lives in the block), so file names on disk
+    // reveal nothing about the content.
+    final base = originalName ?? source.name;
+    final dot = base.lastIndexOf('.');
+    final ext = dot > 0 ? base.substring(dot).replaceAll(RegExp(r'[^\w.]'), '').toLowerCase() : '';
+    final name = '${newId()}$ext';
     final dest = file(name);
     await source.saveTo(dest.path);
     return (name: name, size: await dest.length());

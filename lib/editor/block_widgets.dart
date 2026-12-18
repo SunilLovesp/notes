@@ -66,8 +66,49 @@ class BlockListSliver extends StatelessWidget {
   }
 }
 
-/// Text style for a text block of [type].
+/// Note typography and input preferences, provided by the note editor.
+class EditorPrefs extends InheritedWidget {
+  const EditorPrefs({
+    super.key,
+    required super.child,
+    this.fontFamily,
+    this.scale = 1,
+    this.lineHeight = 1.5,
+    this.spellCheck = true,
+    this.smartPunctuation = true,
+  });
+
+  final String? fontFamily;
+  final double scale;
+  final double lineHeight;
+  final bool spellCheck;
+  final bool smartPunctuation;
+
+  static EditorPrefs? maybeOf(BuildContext context) => context.dependOnInheritedWidgetOfExactType<EditorPrefs>();
+
+  @override
+  bool updateShouldNotify(EditorPrefs old) =>
+      fontFamily != old.fontFamily ||
+      scale != old.scale ||
+      lineHeight != old.lineHeight ||
+      spellCheck != old.spellCheck ||
+      smartPunctuation != old.smartPunctuation;
+}
+
+/// Text style for a text block of [type], adjusted by the user's [EditorPrefs].
 TextStyle blockTextStyle(BuildContext context, Block b) {
+  final style = _baseBlockStyle(context, b);
+  final p = EditorPrefs.maybeOf(context);
+  if (p == null) return style;
+  final isBody = !b.type.isHeading && b.type != BlockType.code;
+  return style.copyWith(
+    fontFamily: b.type == BlockType.code ? null : p.fontFamily,
+    fontSize: style.fontSize! * p.scale,
+    height: isBody ? p.lineHeight : style.height,
+  );
+}
+
+TextStyle _baseBlockStyle(BuildContext context, Block b) {
   final c = context.colors;
   final base = switch (b.type) {
     BlockType.heading1 => AppType.title1.copyWith(height: 1.25),
@@ -477,10 +518,17 @@ class BlockTextField extends StatelessWidget {
       keyboardType: TextInputType.multiline,
       textInputAction: TextInputAction.newline,
       textCapitalization: code ? TextCapitalization.none : TextCapitalization.sentences,
-      autocorrect: !code,
+      autocorrect: !code && (EditorPrefs.maybeOf(context)?.spellCheck ?? true),
       enableSuggestions: !code,
-      smartDashesType: code ? SmartDashesType.disabled : SmartDashesType.enabled,
-      smartQuotesType: code ? SmartQuotesType.disabled : SmartQuotesType.enabled,
+      spellCheckConfiguration: !code && (EditorPrefs.maybeOf(context)?.spellCheck ?? true)
+          ? null
+          : const SpellCheckConfiguration.disabled(),
+      smartDashesType: code || !(EditorPrefs.maybeOf(context)?.smartPunctuation ?? true)
+          ? SmartDashesType.disabled
+          : SmartDashesType.enabled,
+      smartQuotesType: code || !(EditorPrefs.maybeOf(context)?.smartPunctuation ?? true)
+          ? SmartQuotesType.disabled
+          : SmartQuotesType.enabled,
       style: style,
       cursorColor: c.accent,
       // Keep the caret clear of the formatting toolbar above the keyboard.

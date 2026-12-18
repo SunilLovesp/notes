@@ -54,8 +54,8 @@ abstract final class AppSpace {
 }
 
 class AppTheme {
-  static ThemeData build(Brightness brightness, AccentColor accent) {
-    final c = AppColors.of(brightness, accent);
+  static ThemeData build(Brightness brightness, AccentColor accent, [ThemeTone tone = ThemeTone.warm]) {
+    final c = AppColors.of(brightness, accent, tone);
     final isDark = brightness == Brightness.dark;
 
     final scheme = ColorScheme(

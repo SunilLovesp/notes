@@ -1,3 +1,5 @@
+import '../core/log.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -5,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../editor/block.dart';
 import '../models/models.dart';
+import '../security/note_crypto.dart';
 import '../services/reminders.dart';
 import 'templates.dart';
 import 'workspace_storage.dart';
@@ -60,16 +63,17 @@ class WorkspaceStore extends ChangeNotifier {
       activity.addAll(list('activity').map(Activity.fromJson));
       categories.addAll(list('categories').map(TaskCategory.fromJson));
       tags.addAll(list('tags').map(Tag.fromJson));
+      syncState = (j['sync'] as Map?)?.cast<String, Object?>() ?? {};
       customTemplates.addAll(list('templates').map(NoteTemplate.fromJson));
       _defaultCategoriesCreated = j['defaultCategories'] == true;
       rootSort = FolderSort.values.asNameMap()[j['rootSort']] ?? FolderSort.manual;
       _defaultsCreated = j['defaultCollections'] == true;
       _purgeExpiredTrash();
       // Notes from before the block editor are re-saved in the new format.
-      if (list('notes').any((n) => n['blocks'] == null)) _dirty = true;
+      if (list('notes').any((n) => n['blocks'] == null && n['locked'] != true)) _dirty = true;
     } catch (e) {
       // Never overwrite data we couldn't read: set the file aside and start clean.
-      debugPrint('Failed to load workspace: $e');
+      logError('Failed to load workspace', e);
       notes.clear();
       tasks.clear();
       collections.clear();
@@ -100,11 +104,16 @@ class WorkspaceStore extends ChangeNotifier {
       _storage.write(_encode());
     } catch (e) {
       _dirty = true;
-      debugPrint('Failed to save workspace: $e');
+      logError('Failed to save workspace', e);
     }
   }
 
-  String _encode() => jsonEncode({
+  String _encode() {
+    _refreshCiphers();
+    return jsonEncode(_toJson());
+  }
+
+  Map<String, Object?> _toJson() => ({
     'notes': notes.map((e) => e.toJson()).toList(),
     'tasks': tasks.map((e) => e.toJson()).toList(),
     'collections': collections.map((e) => e.toJson()).toList(),
@@ -115,6 +124,7 @@ class WorkspaceStore extends ChangeNotifier {
     'defaultCategories': _defaultCategoriesCreated,
     'rootSort': rootSort.name,
     'defaultCollections': _defaultsCreated,
+    'sync': syncState,
   });
 
   /// Writes everything now. Always writes (not only when marked dirty) so nothing can be
@@ -128,12 +138,294 @@ class WorkspaceStore extends ChangeNotifier {
     _save();
   }
 
-  /// Every attachment file name referenced by any note (including deleted ones still restorable).
+  /// Every attachment file name referenced by any note (including deleted ones still restorable
+  /// and locked ones whose content is encrypted).
   Set<String> get referencedAttachments => {
-    for (final n in notes)
+    for (final n in notes) ...[
       for (final b in n.blocks)
         if (b.file != null) b.file!,
+      ...n.lockedFiles,
+    ],
   };
+
+  // ---------- Locked notes ----------
+
+  /// The note-encryption key while locked notes are open this session (never saved here).
+  Uint8List? noteKey;
+  final _unsealed = <String>{};
+
+  bool isUnsealed(Note n) => _unsealed.contains(n.id);
+
+  /// Re-encrypts open locked notes so their current content is what gets saved or synced.
+  void _refreshCiphers() {
+    final key = noteKey;
+    if (key == null) return;
+    for (final id in _unsealed) {
+      final n = note(id);
+      if (n == null || !n.locked) continue;
+      n.cipher = NoteCrypto.encrypt(jsonEncode(n.blocks.map((b) => b.toJson()).toList()), key);
+      n.lockedFiles
+        ..clear()
+        ..addAll(n.blocks.where((b) => b.file != null).map((b) => b.file!));
+    }
+  }
+
+  /// Encrypts a note's content and locks it. With [keepOpen] (locking from the editor) the
+  /// content stays decrypted in memory until the editor closes; otherwise it's sealed now.
+  void lockNote(Note n, Uint8List key, {bool keepOpen = false}) {
+    noteKey = key;
+    n.locked = true;
+    _unsealed.add(n.id);
+    _refreshCiphers();
+    if (keepOpen) {
+      n.contentChanged();
+      _changed(immediate: true);
+    } else {
+      sealNote(n);
+    }
+  }
+
+  /// Decrypts a locked note into memory. Returns false if [key] can't open it.
+  bool unsealNote(Note n, Uint8List key) {
+    if (!n.locked || n.cipher == null) return true;
+    if (isUnsealed(n)) return true;
+    try {
+      final list = (jsonDecode(NoteCrypto.decrypt(n.cipher!, key)) as List).cast<Map<String, Object?>>();
+      noteKey = key;
+      n.replaceContent(list.map(Block.fromJson).toList());
+      _unsealed.add(n.id);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Re-encrypts an open locked note and clears its content from memory.
+  void sealNote(Note n) {
+    if (!_unsealed.contains(n.id)) return;
+    _refreshCiphers();
+    _unsealed.remove(n.id);
+    n.replaceContent([]);
+    if (_unsealed.isEmpty) noteKey = null;
+    _changed(immediate: true);
+  }
+
+  /// Seals every open locked note (when the app goes to the background).
+  void sealAll() {
+    for (final id in _unsealed.toList()) {
+      final n = note(id);
+      if (n != null) sealNote(n);
+    }
+    _unsealed.clear();
+    noteKey = null;
+  }
+
+  /// Removes the lock from an open locked note; its content is saved normally again.
+  void removeLock(Note n) {
+    if (!n.locked || !isUnsealed(n)) return;
+    n.locked = false;
+    n.cipher = null;
+    n.lockedFiles.clear();
+    _unsealed.remove(n.id);
+    if (_unsealed.isEmpty) noteKey = null;
+    n.contentChanged();
+    _changed(immediate: true);
+  }
+
+  /// Verifies that [key] opens the locked notes in this workspace (used for recovery keys).
+  bool keyOpensLockedNotes(Uint8List key) {
+    final sample = notes.where((n) => n.locked && n.cipher != null).firstOrNull;
+    if (sample == null) return true;
+    try {
+      NoteCrypto.decrypt(sample.cipher!, key);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  List<Note> get lockedNotes => notes.where((n) => n.locked).toList();
+
+  /// The workspace as JSON (what a backup contains). Locked notes stay encrypted.
+  String exportJson() {
+    _refreshCiphers();
+    return jsonEncode(_toJson());
+  }
+
+  /// Replaces the whole workspace with a backup. Returns false — changing nothing — if the
+  /// backup can't be read. After restoring, sync treats everything as new and reconciles it
+  /// with iCloud (conflicting notes are kept as copies).
+  bool restoreFromJson(String raw) {
+    final probe = MemoryWorkspaceStorage(raw);
+    final other = WorkspaceStore(probe);
+    if (probe.quarantined != null) return false;
+    sealAll();
+    notes
+      ..clear()
+      ..addAll(other.notes);
+    tasks
+      ..clear()
+      ..addAll(other.tasks);
+    collections
+      ..clear()
+      ..addAll(other.collections);
+    activity
+      ..clear()
+      ..addAll(other.activity);
+    categories
+      ..clear()
+      ..addAll(other.categories);
+    tags
+      ..clear()
+      ..addAll(other.tags);
+    customTemplates
+      ..clear()
+      ..addAll(other.customTemplates);
+    rootSort = other.rootSort;
+    _defaultsCreated = other._defaultsCreated;
+    _defaultCategoriesCreated = other._defaultCategoriesCreated;
+    syncState = {};
+    ensureDefaultCollections();
+    _changed(immediate: true);
+    resyncReminders();
+    return true;
+  }
+
+  /// Raw sync bookkeeping, owned by the sync engine and saved with the workspace.
+  Map<String, Object?> syncState = {};
+
+  // ---------- Sync support ----------
+
+  /// Notes open in the editor; sync never overwrites these in place.
+  final openNoteIds = <String>{};
+
+  /// Every syncable entity as JSON, keyed `kind:id`. Device-only fields are left out.
+  Map<String, Map<String, Object?>> syncEntities() {
+    _refreshCiphers();
+    return {
+      for (final n in notes) 'note:${n.id}': n.toJson()..remove('scroll'),
+      for (final t in tasks) 'task:${t.id}': t.toJson(),
+      for (final c in collections) 'folder:${c.id}': c.toJson(),
+      for (final t in tags) 'tag:${t.id}': t.toJson(),
+      for (final c in categories) 'category:${c.id}': c.toJson(),
+      for (final t in customTemplates) 'template:${t.id}': t.toJson(),
+    };
+  }
+
+  /// Applies an entity from the cloud (null deletes it). Existing objects are updated in place,
+  /// so screens holding them keep working. Call [finishSyncBatch] afterwards.
+  void applySyncEntity(String key, Map<String, Object?>? json) {
+    final colon = key.indexOf(':');
+    final kind = key.substring(0, colon);
+    final id = key.substring(colon + 1);
+    void upsert<T>(
+      List<T> list,
+      String Function(T) idOf,
+      T Function(Map<String, Object?>) parse,
+      void Function(T, T) copy,
+    ) {
+      final i = list.indexWhere((e) => idOf(e) == id);
+      if (json == null) {
+        if (i >= 0) list.removeAt(i);
+        return;
+      }
+      final incoming = parse(json);
+      if (i >= 0) {
+        copy(list[i], incoming);
+      } else {
+        list.add(incoming);
+      }
+    }
+
+    switch (kind) {
+      case 'note':
+        upsert<Note>(notes, (n) => n.id, Note.fromJson, (a, b) {
+          a
+            ..title = b.title
+            ..emoji = b.emoji
+            ..collectionId = b.collectionId
+            ..pinned = b.pinned
+            ..favorite = b.favorite
+            ..archived = b.archived
+            ..deletedAt = b.deletedAt
+            ..updatedAt = b.updatedAt
+            ..order = b.order
+            ..reminder = b.reminder
+            ..reminderRepeat = b.reminderRepeat
+            ..locked = b.locked
+            ..cipher = b.cipher;
+          a.setTagIdsFrom(b.tagIds);
+          a.lockedFiles
+            ..clear()
+            ..addAll(b.lockedFiles);
+          _unsealed.remove(a.id);
+          a.replaceContent(b.blocks);
+        });
+      case 'task':
+        upsert<TaskItem>(tasks, (t) => t.id, TaskItem.fromJson, (a, b) => a.assignFrom(b..done = b.done));
+      case 'folder':
+        upsert<Collection>(collections, (c) => c.id, Collection.fromJson, (a, b) {
+          a
+            ..name = b.name
+            ..emoji = b.emoji
+            ..colorIndex = b.colorIndex
+            ..parentId = b.parentId
+            ..favorite = b.favorite
+            ..order = b.order
+            ..sort = b.sort;
+        });
+      case 'tag':
+        upsert<Tag>(tags, (t) => t.id, Tag.fromJson, (a, b) {
+          a
+            ..name = b.name
+            ..colorIndex = b.colorIndex;
+        });
+      case 'category':
+        upsert<TaskCategory>(categories, (c) => c.id, TaskCategory.fromJson, (a, b) {
+          a
+            ..name = b.name
+            ..emoji = b.emoji
+            ..colorIndex = b.colorIndex;
+        });
+      case 'template':
+        upsert<NoteTemplate>(customTemplates, (t) => t.id, NoteTemplate.fromJson, (a, b) {
+          a
+            ..name = b.name
+            ..emoji = b.emoji
+            ..description = b.description
+            ..title = b.title;
+          a.blocks
+            ..clear()
+            ..addAll(b.blocks);
+        });
+    }
+  }
+
+  /// Keeps a version that lost a conflict as a separate note, so nothing is lost.
+  Note addConflictCopy(Map<String, Object?> json) {
+    final src = Note.fromJson(json);
+    final now = DateTime.now();
+    final copy = Note(
+      id: newId(),
+      title: '${src.displayTitle} (conflicted copy)',
+      blocks: [for (final b in src.blocks) b.copy(newIdentity: true)],
+      emoji: src.emoji,
+      collectionId: src.collectionId,
+      tagIds: List.of(src.tagIds),
+      locked: src.locked,
+      cipher: src.cipher,
+      lockedFiles: List.of(src.lockedFiles),
+      createdAt: now,
+      updatedAt: now,
+    );
+    notes.add(copy);
+    return copy;
+  }
+
+  void finishSyncBatch() {
+    _changed(immediate: true);
+    resyncReminders();
+  }
 
   void reset() {
     _saveTimer?.cancel();
@@ -145,6 +437,8 @@ class WorkspaceStore extends ChangeNotifier {
     _defaultsCreated = false;
     categories.clear();
     _defaultCategoriesCreated = false;
+    syncState = {};
+    sealAll();
     tags.clear();
     customTemplates.clear();
     _dirty = true;
@@ -502,6 +796,9 @@ class WorkspaceStore extends ChangeNotifier {
           collectionId: n.collectionId,
           favorite: n.favorite,
           tagIds: List.of(n.tagIds),
+          locked: n.locked && !isUnsealed(n),
+          cipher: n.locked && !isUnsealed(n) ? n.cipher : null,
+          lockedFiles: n.locked ? List.of(n.lockedFiles) : null,
           createdAt: now,
           updatedAt: now,
         ),

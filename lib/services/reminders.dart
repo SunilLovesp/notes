@@ -1,3 +1,5 @@
+import '../core/log.dart';
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
@@ -149,7 +151,7 @@ Future<void> _initTimeZone() async {
     final zone = await FlutterTimezone.getLocalTimezone();
     tz.setLocalLocation(tz.getLocation(zone.identifier));
   } catch (e) {
-    debugPrint('Could not resolve local time zone, using UTC: $e');
+    logError('Could not resolve local time zone, using UTC', e);
   }
 }
 
@@ -328,7 +330,7 @@ class LocalReminderScheduler implements ReminderScheduler {
           payload: _encodePayload(key, r.title, r.body),
         );
       } catch (e) {
-        debugPrint('Could not schedule reminder: $e');
+        logError('Could not schedule reminder', e);
       }
     }
 

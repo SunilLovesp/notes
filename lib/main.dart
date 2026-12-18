@@ -1,15 +1,21 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/log.dart';
 import 'app.dart';
 import 'navigation.dart';
 import 'services/attachments.dart';
-import 'services/auth_service.dart';
 import 'services/reminders.dart';
-import 'services/sync_service.dart';
+import 'app_providers.dart';
+import 'security/secure_store.dart';
+import 'services/backup.dart';
+import 'services/native_bridge.dart';
+import 'sync/sync_engine.dart';
 import 'state/settings_store.dart';
 import 'state/workspace_storage.dart';
 import 'state/workspace_store.dart';
@@ -30,7 +36,9 @@ Future<void> main() async {
   }
   if (legacy != null) await prefs.remove(legacyKey);
 
-  final settings = SettingsStore(prefs);
+  await Backups.init(supportDir);
+  final secure = KeychainStore();
+  final settings = SettingsStore(prefs, secure: secure);
   final workspace = WorkspaceStore(storage)..ensureDefaultCollections();
   if (workspace.notes.isNotEmpty || workspace.tasks.isNotEmpty) workspace.ensureDefaultCategories();
 
@@ -49,7 +57,7 @@ Future<void> main() async {
     await applyPendingNotificationActions(workspace);
     workspace.resyncReminders();
   } catch (e) {
-    debugPrint('Reminders unavailable: $e');
+    logError('Reminders unavailable', e);
   }
   // Re-schedule everything when notification preferences change.
   var lastPrefs = settings.notificationPrefs;
@@ -65,15 +73,15 @@ Future<void> main() async {
   // Converted notes (plain text → blocks) are written back in the new format.
   workspace.flush();
   Attachments.collectGarbage(workspace.referencedAttachments);
+  _protectFiles(supportDir);
+  if (settings.autoBackup) Backups.autoSnapshot(workspace);
+
+  final sync = SyncEngine(store: workspace, transport: CloudKitTransport());
+  if (settings.iCloudSync) sync.setEnabled(true);
 
   runApp(
     MultiProvider(
-      providers: [
-        ChangeNotifierProvider.value(value: settings),
-        ChangeNotifierProvider.value(value: workspace),
-        ChangeNotifierProvider(create: (_) => SyncService()..configure(enabled: settings.iCloudSync)),
-        Provider(create: (_) => AuthService()),
-      ],
+      providers: appProviders(settings: settings, workspace: workspace, sync: sync, secure: secure),
       child: const NotesApp(),
     ),
   );
@@ -89,6 +97,22 @@ Future<void> applyPendingNotificationActions(WorkspaceStore workspace) async {
       if (action == actionDone) workspace.completeFromNotification(key);
     }
   } catch (e) {
-    debugPrint('Could not apply notification actions: $e');
+    logError('Could not apply notification actions', e);
   }
+}
+
+/// iOS Data Protection: the workspace, attachments and backups can't be read while the device
+/// is locked. Pending notification actions stay readable after first unlock, because the
+/// background handler may need to write them while the phone is locked. Temporary shared copies
+/// of attachments are removed.
+Future<void> _protectFiles(String supportDir) async {
+  for (final p in ['$supportDir/workspace.json', '$supportDir/attachments', '$supportDir/backups']) {
+    await NativeBridge.protectFile(p);
+  }
+  await NativeBridge.protectFile('$supportDir/pending_actions', level: 'untilFirstAuth');
+  try {
+    await for (final e in Directory.systemTemp.list()) {
+      if (e is Directory && e.path.split('/').last.startsWith('share-')) await e.delete(recursive: true);
+    }
+  } catch (_) {}
 }

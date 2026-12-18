@@ -2,10 +2,11 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notes/app.dart';
+import 'package:notes/app_providers.dart';
+import 'package:notes/security/authenticator.dart';
+import 'package:notes/security/secure_store.dart';
 import 'package:notes/models/models.dart';
-import 'package:notes/services/auth_service.dart';
 import 'package:notes/services/reminders.dart';
-import 'package:notes/services/sync_service.dart';
 import 'package:notes/state/settings_store.dart';
 import 'package:notes/state/workspace_storage.dart';
 import 'package:notes/state/workspace_store.dart';
@@ -155,12 +156,12 @@ void main() {
       store = WorkspaceStore(MemoryWorkspaceStorage())..seedStarterContent();
       await tester.pumpWidget(
         MultiProvider(
-          providers: [
-            ChangeNotifierProvider.value(value: SettingsStore(prefs)),
-            ChangeNotifierProvider.value(value: store),
-            ChangeNotifierProvider(create: (_) => SyncService()),
-            Provider(create: (_) => AuthService()),
-          ],
+          providers: appProviders(
+            settings: SettingsStore(prefs),
+            workspace: store,
+            secure: MemorySecureStore(),
+            authenticator: FakeAuthenticator(),
+          ),
           child: const NotesApp(),
         ),
       );

@@ -3,18 +3,74 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/haptics.dart';
 import '../models/models.dart';
+import '../security/secure_store.dart';
 import '../services/reminders.dart';
 import '../theme/app_colors.dart';
 
 enum AccountKind { none, apple, guest }
 
 /// App preferences, account and onboarding state.
+/// Typeface for note content.
+enum EditorFont {
+  system('System', null),
+  serif('Serif', 'Charter'),
+  classic('Classic', 'Georgia'),
+  humanist('Humanist', 'Avenir Next'),
+  mono('Mono', 'Menlo');
+
+  const EditorFont(this.label, this.family);
+  final String label;
+  final String? family;
+}
+
+enum EditorSize {
+  small('Small', 0.9),
+  regular('Default', 1.0),
+  large('Large', 1.12),
+  extraLarge('Extra large', 1.25);
+
+  const EditorSize(this.label, this.scale);
+  final String label;
+  final double scale;
+}
+
+enum LineSpacing {
+  compact('Compact', 1.35),
+  regular('Default', 1.5),
+  relaxed('Relaxed', 1.7);
+
+  const LineSpacing(this.label, this.height);
+  final String label;
+  final double height;
+}
+
 class SettingsStore extends ChangeNotifier {
-  SettingsStore(this._prefs) {
+  SettingsStore(this._prefs, {this.secure}) {
     _load();
   }
 
   final SharedPreferences _prefs;
+
+  /// Keychain for secrets (the Sign in with Apple account id). Null in tests.
+  final SecureStore? secure;
+
+  // Security
+  bool appLockEnabled = false;
+  int lockAfterMinutes = 0;
+  bool hideInAppSwitcher = false;
+
+  // Customisation
+  ThemeTone tone = ThemeTone.warm;
+  EditorFont editorFont = EditorFont.system;
+  EditorSize editorSize = EditorSize.regular;
+  LineSpacing lineSpacing = LineSpacing.regular;
+  bool markdownShortcuts = true;
+  bool spellCheck = true;
+  bool smartPunctuation = true;
+  bool showWordCount = true;
+  TaskView defaultTaskView = TaskView.today;
+  TaskSort defaultTaskSort = TaskSort.due;
+  bool autoBackup = true;
 
   ThemeMode themeMode = ThemeMode.system;
   AccentColor accent = AccentColor.sage;
@@ -58,7 +114,27 @@ class SettingsStore extends ChangeNotifier {
     account = AccountKind.values.asNameMap()[p.getString('account')] ?? AccountKind.none;
     displayName = p.getString('displayName');
     email = p.getString('email');
-    appleUserId = p.getString('appleUserId');
+    // The Apple account id lives in the Keychain; move it there from older versions.
+    final legacyAppleId = p.getString('appleUserId');
+    if (legacyAppleId != null && secure != null) {
+      secure!.write('apple-user-id', legacyAppleId);
+      p.remove('appleUserId');
+    }
+    appleUserId = secure == null ? legacyAppleId : null;
+    appLockEnabled = p.getBool('appLock') ?? false;
+    lockAfterMinutes = p.getInt('lockAfter') ?? 0;
+    hideInAppSwitcher = p.getBool('hideSwitcher') ?? false;
+    tone = ThemeTone.values.asNameMap()[p.getString('tone')] ?? ThemeTone.warm;
+    editorFont = EditorFont.values.asNameMap()[p.getString('editorFont')] ?? EditorFont.system;
+    editorSize = EditorSize.values.asNameMap()[p.getString('editorSize')] ?? EditorSize.regular;
+    lineSpacing = LineSpacing.values.asNameMap()[p.getString('lineSpacing')] ?? LineSpacing.regular;
+    markdownShortcuts = p.getBool('mdShortcuts') ?? true;
+    spellCheck = p.getBool('spellCheck') ?? true;
+    smartPunctuation = p.getBool('smartPunct') ?? true;
+    showWordCount = p.getBool('wordCount') ?? true;
+    defaultTaskView = TaskView.values.asNameMap()[p.getString('taskView')] ?? TaskView.today;
+    defaultTaskSort = TaskSort.values.asNameMap()[p.getString('taskSort')] ?? TaskSort.due;
+    autoBackup = p.getBool('autoBackup') ?? true;
     workspaceName = p.getString('workspaceName') ?? workspaceName;
     workspaceEmoji = p.getString('workspaceEmoji') ?? workspaceEmoji;
     iCloudSync = p.getBool('iCloudSync') ?? false;
@@ -92,6 +168,40 @@ class SettingsStore extends ChangeNotifier {
   void setThemeMode(ThemeMode m) {
     themeMode = m;
     _prefs.setString('themeMode', m.name);
+    notifyListeners();
+  }
+
+  void setSecurity({bool? appLock, int? lockAfter, bool? hideSwitcher}) {
+    if (appLock != null) _prefs.setBool('appLock', appLockEnabled = appLock);
+    if (lockAfter != null) _prefs.setInt('lockAfter', lockAfterMinutes = lockAfter);
+    if (hideSwitcher != null) _prefs.setBool('hideSwitcher', hideInAppSwitcher = hideSwitcher);
+    notifyListeners();
+  }
+
+  void setCustomization({
+    ThemeTone? tone,
+    EditorFont? font,
+    EditorSize? size,
+    LineSpacing? spacing,
+    bool? markdownShortcuts,
+    bool? spellCheck,
+    bool? smartPunctuation,
+    bool? showWordCount,
+    TaskView? taskView,
+    TaskSort? taskSort,
+    bool? autoBackup,
+  }) {
+    if (tone != null) _prefs.setString('tone', (this.tone = tone).name);
+    if (font != null) _prefs.setString('editorFont', (editorFont = font).name);
+    if (size != null) _prefs.setString('editorSize', (editorSize = size).name);
+    if (spacing != null) _prefs.setString('lineSpacing', (lineSpacing = spacing).name);
+    if (markdownShortcuts != null) _prefs.setBool('mdShortcuts', this.markdownShortcuts = markdownShortcuts);
+    if (spellCheck != null) _prefs.setBool('spellCheck', this.spellCheck = spellCheck);
+    if (smartPunctuation != null) _prefs.setBool('smartPunct', this.smartPunctuation = smartPunctuation);
+    if (showWordCount != null) _prefs.setBool('wordCount', this.showWordCount = showWordCount);
+    if (taskView != null) _prefs.setString('taskView', (defaultTaskView = taskView).name);
+    if (taskSort != null) _prefs.setString('taskSort', (defaultTaskSort = taskSort).name);
+    if (autoBackup != null) _prefs.setBool('autoBackup', this.autoBackup = autoBackup);
     notifyListeners();
   }
 
@@ -178,8 +288,11 @@ class SettingsStore extends ChangeNotifier {
 
   void signInWithApple({required String userId, String? name, String? email}) {
     account = AccountKind.apple;
-    appleUserId = userId;
-    _prefs.setString('appleUserId', userId);
+    if (secure != null) {
+      secure!.write('apple-user-id', userId);
+    } else {
+      appleUserId = userId;
+    }
     // Apple only returns name and email on the first authorisation, so keep what we have.
     if (name != null && name.trim().isNotEmpty) {
       displayName = name.trim();

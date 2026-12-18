@@ -2,12 +2,13 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notes/app.dart';
+import 'package:notes/app_providers.dart';
+import 'package:notes/security/authenticator.dart';
+import 'package:notes/security/secure_store.dart';
 import 'package:notes/editor/block.dart';
 import 'package:notes/features/search/search_engine.dart';
 import 'package:notes/models/models.dart';
-import 'package:notes/services/auth_service.dart';
 import 'package:notes/services/reminders.dart';
-import 'package:notes/services/sync_service.dart';
 import 'package:notes/state/settings_store.dart';
 import 'package:notes/state/templates.dart';
 import 'package:notes/state/workspace_storage.dart';
@@ -256,12 +257,12 @@ void main() {
       store.setNoteTags(q1, [store.createTag('work').id, store.createTag('planning').id]);
       await tester.pumpWidget(
         MultiProvider(
-          providers: [
-            ChangeNotifierProvider.value(value: settings),
-            ChangeNotifierProvider.value(value: store),
-            ChangeNotifierProvider(create: (_) => SyncService()),
-            Provider(create: (_) => AuthService()),
-          ],
+          providers: appProviders(
+            settings: settings,
+            workspace: store,
+            secure: MemorySecureStore(),
+            authenticator: FakeAuthenticator(),
+          ),
           child: const NotesApp(),
         ),
       );
@@ -367,6 +368,9 @@ void main() {
       await tester.tap(find.text('Back'));
       await tester.pumpAndSettle();
       await tester.tap(find.descendant(of: find.byType(CupertinoTabBar), matching: find.text('Settings')));
+      await tester.pumpAndSettle();
+      await scrollTo(tester, find.text('Notifications'));
+      await tester.tap(find.text('Notifications').hitTestable());
       await tester.pumpAndSettle();
       await scrollTo(tester, find.text('Snooze for'));
       await tester.tap(find.text('Snooze for'));

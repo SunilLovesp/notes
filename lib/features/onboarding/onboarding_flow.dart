@@ -5,7 +5,7 @@ import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 
 import '../../core/haptics.dart';
 import '../../services/auth_service.dart';
-import '../../services/sync_service.dart';
+import '../../sync/sync_engine.dart';
 import '../../state/settings_store.dart';
 import '../../state/workspace_store.dart';
 import '../../theme/app_colors.dart';
@@ -626,7 +626,7 @@ class _SyncPage extends StatelessWidget {
 
   void _choose(BuildContext context, bool enabled) {
     context.read<SettingsStore>().setICloudSync(enabled);
-    context.read<SyncService>().configure(enabled: enabled);
+    context.read<SyncEngine>().setEnabled(enabled);
     onNext();
   }
 
@@ -655,9 +655,15 @@ class _SyncPage extends StatelessWidget {
               child: Icon(CupertinoIcons.cloud, size: 56, color: c.blue),
             ),
             const SizedBox(height: 28),
-            _Bullet(icon: CupertinoIcons.lock, text: 'Stored in your private iCloud account.'),
+            _Bullet(
+              icon: CupertinoIcons.lock,
+              text: 'Uses your private iCloud database, protected by Apple\'s standard iCloud encryption.',
+            ),
             _Bullet(icon: CupertinoIcons.wifi_slash, text: 'Works offline and syncs when you\'re back online.'),
-            _Bullet(icon: CupertinoIcons.gear, text: 'Change this any time in Settings.'),
+            _Bullet(
+              icon: CupertinoIcons.gear,
+              text: 'Change this any time in Settings. iCloud sync needs to be set up for this app first; until then everything stays on this device.',
+            ),
           ],
         ),
       ),

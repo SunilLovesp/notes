@@ -10,6 +10,7 @@ import 'features/search/search_screen.dart';
 import 'features/tasks/task_sheet.dart';
 import 'features/templates/templates_screen.dart';
 import 'models/models.dart';
+import 'security/note_lock.dart';
 import 'state/workspace_store.dart';
 import 'theme/app_colors.dart';
 import 'theme/app_theme.dart';
@@ -36,8 +37,17 @@ bool openReminderTarget(String key) {
 }
 
 /// Opens a note full-screen above the tab bar with the native iOS push transition.
-Future<void> openNote(BuildContext context, Note note, {bool isNew = false}) {
-  return Navigator.of(context, rootNavigator: true).push(
+/// Locked notes ask for Face ID / passcode first and are re-encrypted when the editor closes.
+Future<void> openNote(BuildContext context, Note note, {bool isNew = false}) async {
+  if (note.locked) {
+    final err = await context.read<NoteLockService>().open(context.read<WorkspaceStore>(), note);
+    if (err != null) {
+      if (err.isNotEmpty && context.mounted) showAppSnackBar(context, err);
+      return;
+    }
+    if (!context.mounted) return;
+  }
+  await Navigator.of(context, rootNavigator: true).push(
     CupertinoPageRoute(
       builder: (_) => NoteEditorScreen(noteId: note.id, isNew: isNew),
     ),

@@ -39,7 +39,7 @@ class FileWorkspaceStorage implements WorkspaceStorage {
     if (!_file.existsSync()) return;
     final aside = '${_file.path}.corrupt-${DateTime.now().millisecondsSinceEpoch}';
     _file.renameSync(aside);
-    debugPrint('Workspace file was unreadable; kept a copy at $aside');
+    debugPrint('Workspace file was unreadable; kept a copy aside');
   }
 }
 

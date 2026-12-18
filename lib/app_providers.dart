@@ -1,0 +1,38 @@
+import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
+
+import 'security/app_lock.dart';
+import 'security/authenticator.dart';
+import 'security/note_lock.dart';
+import 'security/secure_store.dart';
+import 'services/auth_service.dart';
+import 'state/settings_store.dart';
+import 'state/workspace_store.dart';
+import 'sync/sync_engine.dart';
+
+/// Everything the app provides to its widgets. Tests pass fakes for the device services.
+List<SingleChildWidget> appProviders({
+  required SettingsStore settings,
+  required WorkspaceStore workspace,
+  SyncEngine? sync,
+  Authenticator? authenticator,
+  SecureStore? secure,
+}) {
+  final auth = authenticator ?? DeviceAuthenticator();
+  return [
+    ChangeNotifierProvider.value(value: settings),
+    ChangeNotifierProvider.value(value: workspace),
+    ChangeNotifierProvider<SyncEngine>(
+      create: (_) =>
+          sync ?? (SyncEngine(store: workspace, transport: CloudKitTransport())..setEnabled(settings.iCloudSync)),
+    ),
+    ChangeNotifierProvider(
+      create: (_) => AppLockController(settings: settings, auth: auth, store: workspace),
+    ),
+    Provider(
+      create: (_) => NoteLockService(secure: secure ?? KeychainStore(), auth: auth),
+    ),
+    Provider<Authenticator>.value(value: auth),
+    Provider(create: (_) => AuthService()),
+  ];
+}

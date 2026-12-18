@@ -1,8 +1,11 @@
 import AVFoundation
+import CloudKit
 import Flutter
+import LocalAuthentication
 import PDFKit
 import QuickLook
 import QuickLookThumbnailing
+import Security
 import UIKit
 import UserNotifications
 import VisionKit
@@ -63,6 +66,15 @@ final class NativeBridge: NSObject, FlutterPlugin {
     case "recordingStatus": recordingStatus(result)
     case "stopRecording": stopRecording(result)
     case "cancelRecording": cancelRecording(result)
+    case "authInfo": authInfo(result)
+    case "authenticate": authenticate(args, result)
+    case "keychainGet": result(Keychain.get(args["key"] as? String ?? ""))
+    case "keychainSet": result(Keychain.set(args["key"] as? String ?? "", args["value"] as? String ?? ""))
+    case "keychainDelete": result(Keychain.delete(args["key"] as? String ?? ""))
+    case "protectFile": protectFile(args, result)
+    case "cloudStatus": CloudSync.shared.status(result)
+    case "cloudFetch": CloudSync.shared.fetch(args, result)
+    case "cloudSave": CloudSync.shared.save(args, result)
     default: result(FlutterMethodNotImplemented)
     }
   }
@@ -256,5 +268,272 @@ final class PreviewItem: NSObject, QLPreviewItem {
   init(url: URL, title: String?) {
     previewItemURL = url
     previewItemTitle = title
+  }
+}
+
+// MARK: - Face ID / Touch ID with device passcode fallback
+
+extension NativeBridge {
+  fileprivate func authInfo(_ result: @escaping FlutterResult) {
+    let context = LAContext()
+    var error: NSError?
+    let canAuth = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+    let biometry: String
+    switch context.biometryType {
+    case .faceID: biometry = "faceID"
+    case .touchID: biometry = "touchID"
+    default: biometry = "none"
+    }
+    var reason = "ok"
+    if let code = (error as? LAError)?.code {
+      reason = code == .passcodeNotSet ? "passcodeNotSet" : "unavailable"
+    }
+    result(["available": canAuth, "biometry": biometry, "reason": reason])
+  }
+
+  /// Face ID / Touch ID, falling back to the device passcode (.deviceOwnerAuthentication).
+  fileprivate func authenticate(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    let context = LAContext()
+    context.localizedCancelTitle = "Cancel"
+    let reason = args["reason"] as? String ?? "Unlock Notes"
+    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, error in
+      var code = ok ? "ok" : "failed"
+      if let laCode = (error as? LAError)?.code {
+        switch laCode {
+        case .userCancel, .appCancel, .systemCancel: code = "cancel"
+        case .passcodeNotSet: code = "passcodeNotSet"
+        case .biometryLockout: code = "lockout"
+        default: code = "failed"
+        }
+      }
+      DispatchQueue.main.async { result(code) }
+    }
+  }
+
+  /// Sets iOS Data Protection on a file or folder: "complete" (unreadable while the device is
+  /// locked) or "untilFirstAuth" (readable after the first unlock since boot).
+  fileprivate func protectFile(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    guard let path = args["path"] as? String else {
+      result(false)
+      return
+    }
+    let level: FileProtectionType = (args["level"] as? String) == "untilFirstAuth"
+      ? .completeUntilFirstUserAuthentication : .complete
+    do {
+      try FileManager.default.setAttributes([.protectionKey: level], ofItemAtPath: path)
+      result(true)
+    } catch {
+      result(false)
+    }
+  }
+}
+
+// MARK: - Keychain (generic passwords, this device only, available while unlocked)
+
+enum Keychain {
+  private static let service = "notes.secure"
+
+  private static func query(_ key: String) -> [String: Any] {
+    [kSecClass as String: kSecClassGenericPassword,
+     kSecAttrService as String: service,
+     kSecAttrAccount as String: key]
+  }
+
+  static func get(_ key: String) -> String? {
+    var q = query(key)
+    q[kSecReturnData as String] = true
+    q[kSecMatchLimit as String] = kSecMatchLimitOne
+    var item: CFTypeRef?
+    guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+    return String(data: data, encoding: .utf8)
+  }
+
+  static func set(_ key: String, _ value: String) -> Bool {
+    let data = Data(value.utf8)
+    let update: [String: Any] = [
+      kSecValueData as String: data,
+      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+    ]
+    let status = SecItemUpdate(query(key) as CFDictionary, update as CFDictionary)
+    if status == errSecItemNotFound {
+      var add = query(key)
+      add.merge(update) { $1 }
+      return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+    return status == errSecSuccess
+  }
+
+  static func delete(_ key: String) -> Bool {
+    let status = SecItemDelete(query(key) as CFDictionary)
+    return status == errSecSuccess || status == errSecItemNotFound
+  }
+}
+
+// MARK: - CloudKit transport
+//
+// Syncs records in a custom zone of the user's private database. Each record stores an
+// entity as JSON plus an optional file asset. Conflict resolution happens in Dart; this layer
+// only reports outcomes. CloudKit is used only when NotesCloudKitEnabled is true in Info.plist,
+// which requires the iCloud (CloudKit) capability — a paid Apple Developer Program feature.
+
+final class CloudSync {
+  static let shared = CloudSync()
+  private let zoneID = CKRecordZone.ID(zoneName: "Notes", ownerName: CKCurrentUserDefaultName)
+  private var zoneReady = false
+
+  private var enabled: Bool { (Bundle.main.object(forInfoDictionaryKey: "NotesCloudKitEnabled") as? Bool) ?? false }
+  private var database: CKDatabase? {
+    guard enabled else { return nil }
+    let id = Bundle.main.object(forInfoDictionaryKey: "NotesCloudKitContainer") as? String ?? "iCloud.com.sunillovesp.notes"
+    return CKContainer(identifier: id).privateCloudDatabase
+  }
+
+  func status(_ result: @escaping FlutterResult) {
+    guard enabled else {
+      result("notConfigured")
+      return
+    }
+    let id = Bundle.main.object(forInfoDictionaryKey: "NotesCloudKitContainer") as? String ?? "iCloud.com.sunillovesp.notes"
+    CKContainer(identifier: id).accountStatus { status, _ in
+      let s: String
+      switch status {
+      case .available: s = "available"
+      case .noAccount: s = "noAccount"
+      case .restricted: s = "restricted"
+      case .temporarilyUnavailable: s = "temporarilyUnavailable"
+      default: s = "unknown"
+      }
+      DispatchQueue.main.async { result(s) }
+    }
+  }
+
+  private func errorCode(_ error: Error) -> [String: Any] {
+    guard let ck = error as? CKError else { return ["error": "failed"] }
+    var code = "failed"
+    switch ck.code {
+    case .networkUnavailable, .networkFailure, .serviceUnavailable, .requestRateLimited, .zoneBusy:
+      code = "retry"
+    case .changeTokenExpired: code = "tokenExpired"
+    case .zoneNotFound, .userDeletedZone: code = "zoneMissing"
+    case .notAuthenticated: code = "noAccount"
+    case .quotaExceeded: code = "quota"
+    default: code = "failed"
+    }
+    return ["error": code, "retryAfter": ck.retryAfterSeconds ?? 0]
+  }
+
+  private func ensureZone(_ db: CKDatabase, _ done: @escaping (Error?) -> Void) {
+    if zoneReady { return done(nil) }
+    let op = CKModifyRecordZonesOperation(recordZonesToSave: [CKRecordZone(zoneID: zoneID)], recordZoneIDsToDelete: nil)
+    op.modifyRecordZonesResultBlock = { r in
+      if case .failure(let e) = r { return done(e) }
+      self.zoneReady = true
+      done(nil)
+    }
+    db.add(op)
+  }
+
+  private func systemFields(_ record: CKRecord) -> String {
+    let coder = NSKeyedArchiver(requiringSecureCoding: true)
+    record.encodeSystemFields(with: coder)
+    coder.finishEncoding()
+    return coder.encodedData.base64EncodedString()
+  }
+
+  private func encode(_ record: CKRecord) -> [String: Any] {
+    var out: [String: Any] = [
+      "name": record.recordID.recordName,
+      "json": record["json"] as? String ?? "",
+      "modified": ((record["modifiedAt"] as? Date) ?? record.modificationDate ?? Date()).timeIntervalSince1970 * 1000,
+            "sys": systemFields(record),
+      "tag": record.recordChangeTag ?? "",
+    ]
+    if let asset = record["asset"] as? CKAsset, let url = asset.fileURL {
+      let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      if (try? FileManager.default.copyItem(at: url, to: copy)) != nil { out["assetPath"] = copy.path }
+    }
+    return out
+  }
+
+  func fetch(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    guard let db = database else { return result(["error": "notConfigured"]) }
+    ensureZone(db) { err in
+      if let err = err { return DispatchQueue.main.async { result(self.errorCode(err)) } }
+      let config = CKFetchRecordZoneChangesOperation.ZoneConfiguration()
+      if let b64 = args["token"] as? String, let data = Data(base64Encoded: b64) {
+        config.previousServerChangeToken = try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: data)
+      }
+      let op = CKFetchRecordZoneChangesOperation(recordZoneIDs: [self.zoneID], configurationsByRecordZoneID: [self.zoneID: config])
+      var records: [[String: Any]] = []
+      var deleted: [String] = []
+      var token: CKServerChangeToken?
+      op.recordWasChangedBlock = { _, r in if case .success(let rec) = r { records.append(self.encode(rec)) } }
+      op.recordWithIDWasDeletedBlock = { id, _ in deleted.append(id.recordName) }
+      op.recordZoneChangeTokensUpdatedBlock = { _, t, _ in token = t }
+      op.recordZoneFetchResultBlock = { _, r in if case .success(let z) = r { token = z.serverChangeToken } }
+      op.fetchRecordZoneChangesResultBlock = { r in
+        DispatchQueue.main.async {
+          if case .failure(let e) = r { return result(self.errorCode(e)) }
+          var out: [String: Any] = ["records": records, "deleted": deleted]
+          if let t = token, let data = try? NSKeyedArchiver.archivedData(withRootObject: t, requiringSecureCoding: true) {
+            out["token"] = data.base64EncodedString()
+          }
+          result(out)
+        }
+      }
+      db.add(op)
+    }
+  }
+
+  func save(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    guard let db = database else { return result(["error": "notConfigured"]) }
+    let items = args["records"] as? [[String: Any]] ?? []
+    let deletes = (args["deletes"] as? [String] ?? []).map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
+    ensureZone(db) { err in
+      if let err = err { return DispatchQueue.main.async { result(self.errorCode(err)) } }
+      var toSave: [CKRecord] = []
+      for item in items {
+        guard let name = item["name"] as? String, let type = item["type"] as? String else { continue }
+        var record: CKRecord?
+        if let sys = item["sys"] as? String, let data = Data(base64Encoded: sys),
+           let coder = try? NSKeyedUnarchiver(forReadingFrom: data) {
+          coder.requiresSecureCoding = true
+          record = CKRecord(coder: coder)
+          coder.finishDecoding()
+        }
+        let rec = record ?? CKRecord(recordType: type, recordID: CKRecord.ID(recordName: name, zoneID: self.zoneID))
+        rec["json"] = item["json"] as? String
+        rec["modifiedAt"] = Date(timeIntervalSince1970: (item["modified"] as? Double ?? 0) / 1000)
+        if let path = item["assetPath"] as? String { rec["asset"] = CKAsset(fileURL: URL(fileURLWithPath: path)) }
+        toSave.append(rec)
+      }
+      let op = CKModifyRecordsOperation(recordsToSave: toSave, recordIDsToDelete: deletes)
+      op.savePolicy = .ifServerRecordUnchanged
+      op.isAtomic = false
+            var saved: [String: [String: String]] = [:]
+      var conflicts: [[String: Any]] = []
+      var failed: [String: Any] = [:]
+      op.perRecordSaveBlock = { id, r in
+        switch r {
+                case .success(let rec): saved[id.recordName] = ["sys": self.systemFields(rec), "tag": rec.recordChangeTag ?? ""]
+        case .failure(let e):
+          if let ck = e as? CKError, ck.code == .serverRecordChanged, let server = ck.serverRecord {
+            conflicts.append(self.encode(server))
+          } else {
+            failed[id.recordName] = self.errorCode(e)["error"]
+          }
+        }
+      }
+      op.perRecordDeleteBlock = { id, r in
+        if case .failure(let e) = r, (e as? CKError)?.code != .unknownItem { failed[id.recordName] = self.errorCode(e)["error"] }
+      }
+      op.modifyRecordsResultBlock = { r in
+        DispatchQueue.main.async {
+          if case .failure(let e) = r, saved.isEmpty, conflicts.isEmpty, failed.isEmpty { return result(self.errorCode(e)) }
+          result(["saved": saved, "conflicts": conflicts, "failed": failed])
+        }
+      }
+      db.add(op)
+    }
   }
 }

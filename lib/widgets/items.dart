@@ -92,7 +92,7 @@ class NoteRow extends StatelessWidget {
     final c = context.colors;
     final store = context.read<WorkspaceStore>();
     final col = showCollection ? store.collection(note.collectionId) : null;
-    final preview = note.preview;
+    final preview = note.locked ? '' : note.preview;
     final selecting = selected != null;
     return Pressable(
       onTap: onTap ?? () => openNote(context, note),
@@ -140,6 +140,10 @@ class NoteRow extends StatelessWidget {
                           style: AppType.headline.copyWith(color: c.ink),
                         ),
                       ),
+                      if (note.locked) ...[
+                        Icon(CupertinoIcons.lock_fill, size: 13, color: c.inkTertiary),
+                        const SizedBox(width: 4),
+                      ],
                       if (note.pinned) Icon(CupertinoIcons.pin_fill, size: 13, color: c.inkTertiary),
                       if (note.favorite) ...[
                         const SizedBox(width: 4),
@@ -318,7 +322,7 @@ class NoteCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final preview = note.preview;
+    final preview = note.locked ? '' : note.preview;
     return Pressable(
       onTap: () => openNote(context, note),
       onLongPress: () => showNoteActions(context, note),

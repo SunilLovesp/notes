@@ -6,6 +6,7 @@ import '../../core/format.dart';
 import '../../core/haptics.dart';
 import '../../models/models.dart';
 import '../../navigation.dart';
+import '../../state/settings_store.dart';
 import '../../state/workspace_store.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_theme.dart';
@@ -23,9 +24,9 @@ class TasksScreen extends StatefulWidget {
 }
 
 class _TasksScreenState extends State<TasksScreen> {
-  TaskView _view = TaskView.today;
+  late TaskView _view = context.read<SettingsStore>().defaultTaskView;
   TaskFilter _filter = const TaskFilter();
-  TaskSort _sort = TaskSort.due;
+  late TaskSort _sort = context.read<SettingsStore>().defaultTaskSort;
   bool _showCompletedInAll = false;
   final _quickAdd = TextEditingController();
   final _quickAddFocus = FocusNode();

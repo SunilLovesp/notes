@@ -15,6 +15,8 @@ import '../../widgets/items.dart';
 import '../shell/app_shell.dart';
 import '../notes/note_actions.dart';
 import '../templates/templates_screen.dart';
+import '../settings/data_pages.dart';
+import '../settings/settings_widgets.dart';
 import 'customize_dashboard_sheet.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -111,6 +113,18 @@ class _Header extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (settings.iCloudSync)
+                  Semantics(
+                    label: 'iCloud sync status',
+                    button: true,
+                    child: CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(44, 44),
+                      onPressed: () =>
+                          Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const ICloudPage())),
+                      child: const SyncStatusIcon(size: 22),
+                    ),
+                  ),
                 Semantics(
                   label: 'Customize dashboard',
                   button: true,

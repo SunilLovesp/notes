@@ -19,6 +19,8 @@ import '../../navigation.dart';
 import '../tasks/linked_tasks.dart';
 import '../tags/tag_widgets.dart';
 import '../templates/templates_screen.dart';
+import '../../security/note_lock.dart';
+import '../../state/settings_store.dart';
 import 'note_actions.dart';
 import 'note_reminder_sheet.dart';
 
@@ -43,6 +45,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   late final TextEditingController _title;
   late final ScrollController _scroll;
   final _titleFocus = FocusNode();
+  late final AppLifecycleListener _lifecycle;
   bool _preview = false;
 
   bool get _readOnly => _preview || _note.isTrashed;
@@ -52,7 +55,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     super.initState();
     _store = context.read<WorkspaceStore>();
     _note = _store.note(widget.noteId)!;
-    _doc = DocumentController(_note.blocks, onChanged: () => _store.noteContentChanged(_note));
+    _doc = DocumentController(_note.blocks, onChanged: () => _store.noteContentChanged(_note))
+      ..markdownShortcuts = context.read<SettingsStore>().markdownShortcuts;
+    _store.openNoteIds.add(_note.id);
+    // A locked note closes when the app goes to the background, so it's re-encrypted.
+    _lifecycle = AppLifecycleListener(
+      onHide: () {
+        if (_note.locked && mounted) Navigator.of(context).maybePop();
+      },
+    );
     _title = TextEditingController(text: _note.title);
     _scroll = ScrollController(initialScrollOffset: widget.isNew ? 0 : _note.scrollOffset);
     if (widget.isNew) {
@@ -63,6 +74,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   @override
   void dispose() {
     _saveScroll();
+    _lifecycle.dispose();
+    _store.openNoteIds.remove(_note.id);
     _title.dispose();
     _titleFocus.dispose();
     _scroll.dispose();
@@ -76,6 +89,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
 
   void _onPopped() {
     _saveScroll();
+    _store.openNoteIds.remove(_note.id);
+    if (_note.locked) _store.sealNote(_note);
     _store.flush();
     // Deferred so we don't notify listeners while the route is being torn down.
     Future.microtask(() => _store.discardIfEmpty(_note));
@@ -133,13 +148,14 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
         if (_doc.canUndo) ('Undo', _doc.undo, false),
         if (_doc.canRedo) ('Redo', _doc.redo, false),
         ('Tags…', _editTags, false),
+        if (note.locked) ('Remove Lock', _removeLock, false) else ('Lock Note', _lockNote, false),
         (note.reminder == null ? 'Remind me…' : 'Edit reminder…', () => showNoteReminderSheet(context, note), false),
         ('Add task for this note', () => createTask(context, linkNoteId: note.id), false),
         if (_store.tasksLinkedTo(note.id).isNotEmpty) ('Linked tasks', () => showLinkedTasks(context, note), false),
         ('Word count and info', _showInfo, false),
-        ('Share…', () => shareNote(context, note), false),
+        if (!note.locked) ('Share…', () => shareNote(context, note), false),
         ('Copy as text', _copyAll, false),
-        ('Save as template', () => showTemplateDetailsSheet(context, note: note), false),
+        if (!note.locked) ('Save as template', () => showTemplateDetailsSheet(context, note: note), false),
         ('Move to…', () => moveNotesWithPicker(context, [note]), false),
         (note.emoji == null ? 'Add icon' : 'Change icon', _pickEmoji, false),
         ('Duplicate', () => duplicateNotesWithToast(context, [note]), false),
@@ -171,6 +187,27 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _lockNote() async {
+    final err = await context.read<NoteLockService>().lock(_store, _note, keepOpen: true);
+    if (!mounted) return;
+    if (err != null) {
+      if (err.isNotEmpty) showAppSnackBar(context, err);
+      return;
+    }
+    setState(() {});
+    showAppSnackBar(context, 'Note locked. It will need Face ID or your passcode to open.');
+  }
+
+  Future<void> _removeLock() async {
+    final err = await context.read<NoteLockService>().removeLock(_store, _note);
+    if (!mounted) return;
+    if (err != null && err.isNotEmpty) return showAppSnackBar(context, err);
+    if (err == null) {
+      setState(() {});
+      showAppSnackBar(context, 'Lock removed');
+    }
   }
 
   void _editTags() => showTagPicker(
@@ -268,6 +305,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
       ),
     );
     final note = _note;
+    final settings = context.watch<SettingsStore>();
+    _doc.markdownShortcuts = settings.markdownShortcuts;
     final col = _store.collection(note.collectionId);
 
     return PopScope(
@@ -312,51 +351,60 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
             ],
           ),
         ),
-        body: Column(
-          children: [
-            Expanded(
-              child: NotificationListener<ScrollEndNotification>(
-                onNotification: (_) {
-                  _saveScroll();
-                  return false;
-                },
-                child: _maybeSelectable(
-                  CustomScrollView(
-                    controller: _scroll,
-                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
-                    slivers: [
-                      SliverToBoxAdapter(child: _header(context, note, col)),
-                      BlockListSliver(doc: _doc, readOnly: _readOnly),
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          // Tapping below the last block continues writing at the end.
-                          onTap: _readOnly ? null : _doc.appendParagraphAndFocus,
-                          child: Container(
-                            constraints: const BoxConstraints(minHeight: 160),
-                            alignment: Alignment.bottomLeft,
-                            padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
-                            child: ValueListenableBuilder(
-                              valueListenable: _doc.textVersion,
-                              builder: (_, _, _) {
-                                final w = _doc.wordCount;
-                                return Text(
-                                  '$w ${w == 1 ? 'word' : 'words'} · ${_doc.characterCount} characters',
-                                  style: AppType.caption.copyWith(color: c.inkTertiary),
-                                );
-                              },
+        body: EditorPrefs(
+          fontFamily: settings.editorFont.family,
+          scale: settings.editorSize.scale,
+          lineHeight: settings.lineSpacing.height,
+          spellCheck: settings.spellCheck,
+          smartPunctuation: settings.smartPunctuation,
+          child: Column(
+            children: [
+              Expanded(
+                child: NotificationListener<ScrollEndNotification>(
+                  onNotification: (_) {
+                    _saveScroll();
+                    return false;
+                  },
+                  child: _maybeSelectable(
+                    CustomScrollView(
+                      controller: _scroll,
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
+                      slivers: [
+                        SliverToBoxAdapter(child: _header(context, note, col)),
+                        BlockListSliver(doc: _doc, readOnly: _readOnly),
+                        SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            // Tapping below the last block continues writing at the end.
+                            onTap: _readOnly ? null : _doc.appendParagraphAndFocus,
+                            child: Container(
+                              constraints: const BoxConstraints(minHeight: 160),
+                              alignment: Alignment.bottomLeft,
+                              padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
+                              child: !context.watch<SettingsStore>().showWordCount
+                                  ? const SizedBox.shrink()
+                                  : ValueListenableBuilder(
+                                      valueListenable: _doc.textVersion,
+                                      builder: (_, _, _) {
+                                        final w = _doc.wordCount;
+                                        return Text(
+                                          '$w ${w == 1 ? 'word' : 'words'} · ${_doc.characterCount} characters',
+                                          style: AppType.caption.copyWith(color: c.inkTertiary),
+                                        );
+                                      },
+                                    ),
                             ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-            if (!_readOnly) EditorToolbar(doc: _doc),
-          ],
+              if (!_readOnly) EditorToolbar(doc: _doc),
+            ],
+          ),
         ),
       ),
     );

@@ -5,6 +5,8 @@ import 'features/onboarding/onboarding_flow.dart';
 import 'features/shell/app_shell.dart';
 import 'main.dart' show applyPendingNotificationActions;
 import 'navigation.dart';
+import 'security/app_lock.dart';
+import 'sync/sync_engine.dart';
 import 'state/settings_store.dart';
 import 'state/workspace_store.dart';
 import 'theme/app_theme.dart';
@@ -32,7 +34,10 @@ class _NotesAppState extends State<NotesApp> {
       onPause: store.flush,
       onDetach: store.flush,
       // Apply notification actions chosen while the app was in the background.
-      onResume: () => applyPendingNotificationActions(store),
+      onResume: () {
+        applyPendingNotificationActions(store);
+        context.read<SyncEngine?>()?.onResume();
+      },
     );
   }
 
@@ -49,8 +54,10 @@ class _NotesAppState extends State<NotesApp> {
       title: 'Notes',
       debugShowCheckedModeBanner: false,
       themeMode: settings.themeMode,
-      theme: AppTheme.build(Brightness.light, settings.accent),
-      darkTheme: AppTheme.build(Brightness.dark, settings.accent),
+      theme: AppTheme.build(Brightness.light, settings.accent, settings.tone),
+      darkTheme: AppTheme.build(Brightness.dark, settings.accent, settings.tone),
+      // The lock screen and app-switcher cover sit above every route, including sheets.
+      builder: (context, child) => AppLockGate(child: child ?? const SizedBox.shrink()),
       themeAnimationDuration: const Duration(milliseconds: 300),
       themeAnimationCurve: Curves.easeOut,
       navigatorKey: rootNavigatorKey,

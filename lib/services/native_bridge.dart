@@ -56,4 +56,28 @@ abstract final class NativeBridge {
   static Future<double?> stopRecording() async => (await _call<num>('stopRecording'))?.toDouble();
 
   static Future<void> cancelRecording() => _call<bool>('cancelRecording');
+
+  // ---------- Security ----------
+
+  static Future<Map<Object?, Object?>?> authInfo() => _call<Map<Object?, Object?>>('authInfo');
+
+  /// "ok", "cancel", "failed", "passcodeNotSet", "lockout"; null where unavailable.
+  static Future<String?> authenticate(String reason) => _call<String>('authenticate', {'reason': reason});
+
+  static Future<String?> keychainGet(String key) => _call<String>('keychainGet', {'key': key});
+  static Future<bool> keychainSet(String key, String value) async =>
+      await _call<bool>('keychainSet', {'key': key, 'value': value}) ?? false;
+  static Future<bool> keychainDelete(String key) async => await _call<bool>('keychainDelete', {'key': key}) ?? false;
+
+  /// iOS Data Protection: "complete" or "untilFirstAuth".
+  static Future<bool> protectFile(String path, {String level = 'complete'}) async =>
+      await _call<bool>('protectFile', {'path': path, 'level': level}) ?? false;
+
+  // ---------- CloudKit ----------
+
+  static Future<String?> cloudStatus() => _call<String>('cloudStatus');
+  static Future<Map<Object?, Object?>?> cloudFetch(String? token) =>
+      _call<Map<Object?, Object?>>('cloudFetch', {'token': token});
+  static Future<Map<Object?, Object?>?> cloudSave(List<Map<String, Object?>> records, List<String> deletes) =>
+      _call<Map<Object?, Object?>>('cloudSave', {'records': records, 'deletes': deletes});
 }

@@ -28,10 +28,16 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Take photos to add to your notes.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Unlock Notes and your locked notes with Face ID.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record audio to attach to your notes.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Add photos from your library to your notes.</string>
+	<key>NotesCloudKitContainer</key>
+	<string>iCloud.com.sunillovesp.notes</string>
+	<key>NotesCloudKitEnabled</key>
+	<false/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

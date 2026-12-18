@@ -3,57 +3,252 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/haptics.dart';
+import '../../navigation.dart';
 import '../../services/attachments.dart';
 import '../../services/auth_service.dart';
-import '../../services/sync_service.dart';
 import '../../state/settings_store.dart';
 import '../../state/workspace_store.dart';
+import '../../sync/sync_engine.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_theme.dart';
-import '../../widgets/appearance_pickers.dart';
 import '../../widgets/common.dart';
 import '../../widgets/emoji_picker.dart';
 import '../../widgets/large_title_page.dart';
-import '../../widgets/privacy_points.dart';
-import '../../navigation.dart';
 import '../home/customize_dashboard_sheet.dart';
 import '../tags/tags_screen.dart';
+import 'data_pages.dart';
 import 'notification_settings.dart';
+import 'personalize_pages.dart';
+import 'security_pages.dart';
+import 'settings_widgets.dart';
+
+const appVersion = '1.0.0';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
-  Future<void> _editText(
-    BuildContext context, {
-    required String title,
-    required String initial,
-    required ValueChanged<String> onSave,
-  }) async {
-    final controller = TextEditingController(text: initial);
-    final result = await showCupertinoDialog<String>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text(title),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: CupertinoTextField(
-            controller: controller,
-            autofocus: true,
-            textCapitalization: TextCapitalization.words,
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final s = context.watch<SettingsStore>();
+    final sync = context.watch<SyncEngine>();
+    final store = context.watch<WorkspaceStore>();
+    void go(Widget page) => pushSettings(context, page);
+
+    return LargeTitlePage(
+      title: 'Settings',
+      slivers: [
+        const SliverToBoxAdapter(child: SizedBox(height: 12)),
+        SliverToBoxAdapter(child: _AccountCard(onTap: () => go(const AccountPage()))),
+        SliverToBoxAdapter(
+          child: GroupedSection(
+            header: 'Personalize',
+            children: [
+              GroupedRow(
+                icon: CupertinoIcons.circle_lefthalf_fill,
+                title: 'Appearance',
+                value: switch (s.themeMode) {
+                  ThemeMode.light => 'Light',
+                  ThemeMode.dark => 'Dark',
+                  ThemeMode.system => 'System',
+                },
+                onTap: () => go(const AppearancePage()),
+              ),
+              GroupedRow(
+                icon: CupertinoIcons.paintbrush,
+                title: 'Themes',
+                value: s.tone.label,
+                onTap: () => go(const ThemesPage()),
+              ),
+              GroupedRow(
+                icon: CupertinoIcons.textformat_size,
+                title: 'Typography',
+                value: s.editorFont.label,
+                onTap: () => go(const TypographyPage()),
+              ),
+              GroupedRow(
+                icon: CupertinoIcons.pencil_outline,
+                title: 'Editor',
+                onTap: () => go(const EditorPrefsPage()),
+              ),
+              GroupedRow(
+                icon: CupertinoIcons.arrow_up_arrow_down,
+                title: 'Sorting & Layout',
+                onTap: () => go(const DefaultsPage()),
+              ),
+              GroupedRow(icon: CupertinoIcons.house, title: 'Home', onTap: () => showCustomizeDashboard(context)),
+              GroupedRow(
+                icon: CupertinoIcons.tag,
+                title: 'Tags',
+                value: '${store.tags.length}',
+                onTap: () => go(const TagsScreen()),
+              ),
+              GroupedRow(
+                icon: CupertinoIcons.square_on_square,
+                title: 'Templates',
+                onTap: () => openTemplates(context),
+              ),
+            ],
           ),
         ),
-        actions: [
-          CupertinoDialogAction(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            onPressed: () => Navigator.pop(ctx, controller.text),
-            child: const Text('Save'),
+        SliverToBoxAdapter(
+          child: GroupedSection(
+            children: [
+              GroupedRow(
+                icon: CupertinoIcons.bell,
+                title: 'Notifications',
+                value: s.notificationsEnabled ? 'On' : 'Off',
+                onTap: () => go(const SettingsPage(title: 'Notifications', children: [NotificationSettingsSection()])),
+              ),
+            ],
           ),
-        ],
+        ),
+        SliverToBoxAdapter(
+          child: GroupedSection(
+            header: 'Privacy & Security',
+            children: [
+              GroupedRow(
+                icon: CupertinoIcons.lock_shield,
+                title: 'Face ID & Locked Notes',
+                value: s.appLockEnabled ? 'On' : 'Off',
+                onTap: () => go(const FaceIdPage()),
+              ),
+              GroupedRow(icon: CupertinoIcons.hand_raised, title: 'Privacy', onTap: () => go(const PrivacyPage())),
+            ],
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: GroupedSection(
+            header: 'Data',
+            children: [
+              GroupedRow(
+                icon: CupertinoIcons.cloud,
+                iconColor: c.blue,
+                title: 'iCloud Sync',
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(s.iCloudSync ? syncLabel(sync) : 'Off', style: AppType.body.copyWith(color: c.inkSecondary)),
+                    const SizedBox(width: 6),
+                  ],
+                ),
+                showChevron: true,
+                onTap: () => go(const ICloudPage()),
+              ),
+              GroupedRow(icon: CupertinoIcons.chart_pie, title: 'Storage', onTap: () => go(const StoragePage())),
+              GroupedRow(icon: CupertinoIcons.square_arrow_up, title: 'Export', onTap: () => go(const ExportPage())),
+              GroupedRow(icon: CupertinoIcons.archivebox, title: 'Backup', onTap: () => go(const BackupPage())),
+            ],
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: GroupedSection(
+            children: [
+              GroupedRow(
+                icon: CupertinoIcons.info_circle,
+                title: 'About',
+                value: 'Version $appVersion',
+                onTap: () => go(const AboutPage()),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AccountCard extends StatelessWidget {
+  const _AccountCard({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final s = context.watch<SettingsStore>();
+    final name = (s.displayName?.trim().isNotEmpty ?? false) ? s.displayName!.trim() : 'Your account';
+    final initials = name
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .take(2)
+        .map((p) => p[0].toUpperCase())
+        .join();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AppSpace.page, 0, AppSpace.page, 24),
+      child: Pressable(
+        onTap: onTap,
+        semanticLabel: '$name, ${s.account == AccountKind.apple ? 'signed in with Apple' : 'guest'}. Account settings',
+        child: AppCard(
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 26,
+                backgroundColor: c.accentSoft,
+                child: Text(
+                  initials.isEmpty ? '?' : initials,
+                  textScaler: TextScaler.noScaling,
+                  style: AppType.headline.copyWith(color: c.accent),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name, style: AppType.headline.copyWith(color: c.ink)),
+                    Text(
+                      '${s.workspaceEmoji} ${s.workspaceName} · ${s.account == AccountKind.apple ? 'Apple Account' : 'Guest'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppType.footnote.copyWith(color: c.inkSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(CupertinoIcons.chevron_forward, size: 16, color: c.inkTertiary),
+            ],
+          ),
+        ),
       ),
     );
-    if (result != null && result.trim().isNotEmpty) onSave(result.trim());
   }
+}
+
+Future<void> _editText(
+  BuildContext context, {
+  required String title,
+  required String initial,
+  required ValueChanged<String> onSave,
+}) async {
+  final controller = TextEditingController(text: initial);
+  final result = await showCupertinoDialog<String>(
+    context: context,
+    builder: (ctx) => CupertinoAlertDialog(
+      title: Text(title),
+      content: Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: CupertinoTextField(
+          controller: controller,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+        ),
+      ),
+      actions: [
+        CupertinoDialogAction(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        CupertinoDialogAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.pop(ctx, controller.text),
+          child: const Text('Save'),
+        ),
+      ],
+    ),
+  );
+  controller.dispose();
+  if (result != null && result.trim().isNotEmpty) onSave(result.trim());
+}
+
+class AccountPage extends StatelessWidget {
+  const AccountPage({super.key});
 
   Future<void> _signInWithApple(BuildContext context) async {
     final settings = context.read<SettingsStore>();
@@ -61,217 +256,143 @@ class SettingsScreen extends StatelessWidget {
       final r = await context.read<AuthService>().signInWithApple();
       settings.signInWithApple(userId: r.userId, name: r.name, email: r.email);
       Haptics.medium();
-      if (context.mounted) showToast(context, 'Signed in with Apple');
+      if (context.mounted) showAppSnackBar(context, 'Signed in with Apple');
     } on AuthException catch (e) {
-      if (!e.cancelled && context.mounted) showToast(context, e.message);
+      if (!e.cancelled && context.mounted) showAppSnackBar(context, e.message);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final settings = context.watch<SettingsStore>();
-    final sync = context.watch<SyncService>();
-    final isApple = settings.account == AccountKind.apple;
-
-    return LargeTitlePage(
-      title: 'Settings',
-      slivers: [
-        const SliverToBoxAdapter(child: SizedBox(height: 12)),
-        SliverToBoxAdapter(
-          child: GroupedSection(
-            header: 'Account',
-            children: [
-              GroupedRow(
-                icon: CupertinoIcons.person_fill,
-                title: 'Name',
-                value: settings.displayName?.isNotEmpty == true ? settings.displayName : 'Add your name',
-                onTap: () => _editText(
-                  context,
-                  title: 'Your name',
-                  initial: settings.displayName ?? '',
-                  onSave: settings.setDisplayName,
-                ),
-              ),
-              GroupedRow(
-                icon: isApple ? Icons.apple : CupertinoIcons.person_crop_circle,
-                iconColor: c.ink,
-                title: isApple ? 'Signed in with Apple' : 'Guest mode',
-                value: isApple ? settings.email : null,
-                showChevron: false,
-              ),
-              if (!isApple)
-                GroupedRow(
-                  icon: Icons.apple,
-                  iconColor: c.ink,
-                  title: 'Sign in with Apple',
-                  onTap: () => _signInWithApple(context),
-                ),
-            ],
-          ),
-        ),
-        SliverToBoxAdapter(
-          child: GroupedSection(
-            header: 'Workspace',
-            footer: settings.iCloudSync
-                ? 'Your workspace will sync through your private iCloud account.'
-                : 'Your workspace is stored only on this device.',
-            children: [
-              GroupedRow(
-                icon: CupertinoIcons.square_grid_2x2,
-                title: 'Name',
-                value: settings.workspaceName,
-                onTap: () => _editText(
-                  context,
-                  title: 'Workspace name',
-                  initial: settings.workspaceName,
-                  onSave: (v) => settings.setWorkspace(name: v),
-                ),
-              ),
-              GroupedRow(
-                icon: CupertinoIcons.smiley,
-                title: 'Icon',
-                trailing: Text(settings.workspaceEmoji, style: const TextStyle(fontSize: 20)),
-                showChevron: true,
-                onTap: () async {
-                  final e = await pickEmoji(context);
-                  if (e != null && e.isNotEmpty) settings.setWorkspace(emoji: e);
-                },
-              ),
-              GroupedRow(
-                icon: CupertinoIcons.cloud,
-                iconColor: c.blue,
-                title: 'iCloud Sync',
-                trailing: CupertinoSwitch(
-                  value: settings.iCloudSync,
-                  activeTrackColor: c.accent,
-                  onChanged: (v) {
-                    Haptics.selection();
-                    settings.setICloudSync(v);
-                    sync.configure(enabled: v);
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(AppSpace.page, 0, AppSpace.page, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(left: 4, bottom: 8),
-                  child: Text('APPEARANCE', style: AppType.overline.copyWith(color: c.inkTertiary)),
-                ),
-                AppCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const ThemeModePicker(),
-                      const SizedBox(height: 18),
-                      Divider(color: c.separator),
-                      const SizedBox(height: 14),
-                      Text('Accent color', style: AppType.subhead.copyWith(color: c.inkSecondary)),
-                      const SizedBox(height: 12),
-                      const AccentPicker(),
-                    ],
-                  ),
-                ),
-              ],
+    final s = context.watch<SettingsStore>();
+    final isApple = s.account == AccountKind.apple;
+    return SettingsPage(
+      title: 'Account',
+      children: [
+        GroupedSection(
+          header: 'You',
+          children: [
+            GroupedRow(
+              icon: CupertinoIcons.person_fill,
+              title: 'Name',
+              value: s.displayName?.isNotEmpty == true ? s.displayName : 'Add your name',
+              onTap: () =>
+                  _editText(context, title: 'Your name', initial: s.displayName ?? '', onSave: s.setDisplayName),
             ),
-          ),
+            GroupedRow(
+              icon: isApple ? Icons.apple : CupertinoIcons.person_crop_circle,
+              iconColor: c.ink,
+              title: isApple ? 'Signed in with Apple' : 'Guest',
+              value: isApple ? s.email : null,
+              showChevron: false,
+            ),
+            if (!isApple)
+              GroupedRow(
+                icon: Icons.apple,
+                iconColor: c.ink,
+                title: 'Sign in with Apple',
+                onTap: () => _signInWithApple(context),
+              ),
+          ],
         ),
-        const SliverToBoxAdapter(child: NotificationSettingsSection()),
-        SliverToBoxAdapter(
-          child: GroupedSection(
-            header: 'General',
-            children: [
-              GroupedRow(
-                icon: CupertinoIcons.house,
-                title: 'Customize Home',
-                onTap: () => showCustomizeDashboard(context),
+        GroupedSection(
+          header: 'Workspace',
+          children: [
+            GroupedRow(
+              icon: CupertinoIcons.square_grid_2x2,
+              title: 'Name',
+              value: s.workspaceName,
+              onTap: () => _editText(
+                context,
+                title: 'Workspace name',
+                initial: s.workspaceName,
+                onSave: (v) => s.setWorkspace(name: v),
               ),
-              GroupedRow(
-                icon: CupertinoIcons.tag,
-                title: 'Tags',
-                value: '${context.watch<WorkspaceStore>().tags.length}',
-                onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const TagsScreen())),
-              ),
-              GroupedRow(
-                icon: CupertinoIcons.square_on_square,
-                title: 'Templates',
-                onTap: () => openTemplates(context),
-              ),
-              GroupedRow(
-                icon: CupertinoIcons.waveform,
-                title: 'Haptic feedback',
-                trailing: CupertinoSwitch(
-                  value: settings.haptics,
-                  activeTrackColor: c.accent,
-                  onChanged: (v) {
-                    settings.setHaptics(v);
-                    Haptics.selection();
-                  },
-                ),
-              ),
-              GroupedRow(
-                icon: CupertinoIcons.hand_raised,
-                title: 'Privacy',
-                onTap: () => showAppSheet(
+            ),
+            GroupedRow(
+              icon: CupertinoIcons.smiley,
+              title: 'Icon',
+              trailing: Text(s.workspaceEmoji, style: const TextStyle(fontSize: 20)),
+              showChevron: true,
+              onTap: () async {
+                final e = await pickEmoji(context);
+                if (e != null && e.isNotEmpty) s.setWorkspace(emoji: e);
+              },
+            ),
+          ],
+        ),
+        GroupedSection(
+          footer: 'Signing out or resetting removes this workspace from this iPhone. Make a backup first if you want to keep it.',
+          children: [
+            GroupedRow(
+              icon: CupertinoIcons.square_arrow_right,
+              title: isApple ? 'Sign out' : 'Reset and start over',
+              destructive: true,
+              onTap: () async {
+                final ok = await confirmDestructive(
                   context,
-                  builder: (ctx) => SafeArea(
-                    top: false,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(AppSpace.page, 0, AppSpace.page, 12),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Your privacy', style: AppType.title2.copyWith(color: ctx.colors.ink)),
-                          const SizedBox(height: 20),
-                          const PrivacyPoints(),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
+                  title: isApple ? 'Sign out?' : 'Reset the app?',
+                  message: 'All notes, tasks and collections on this iPhone will be removed.',
+                  action: isApple ? 'Sign out' : 'Delete everything',
+                );
+                if (!ok || !context.mounted) return;
+                context.read<SyncEngine>().setEnabled(false);
+                context.read<WorkspaceStore>().reset();
+                await Attachments.deleteAll();
+                await s.secure?.delete('apple-user-id');
+                await s.signOut();
+              },
+            ),
+          ],
         ),
-        SliverToBoxAdapter(
-          child: GroupedSection(
-            footer: 'Signing out removes this workspace from the device.',
+      ],
+    );
+  }
+}
+
+class AboutPage extends StatelessWidget {
+  const AboutPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return SettingsPage(
+      title: 'About',
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(AppSpace.page, 0, AppSpace.page, 24),
+          child: Column(
             children: [
-              GroupedRow(
-                icon: CupertinoIcons.square_arrow_right,
-                title: isApple ? 'Sign out' : 'Reset and start over',
-                destructive: true,
-                onTap: () async {
-                  final ok = await confirmDestructive(
-                    context,
-                    title: isApple ? 'Sign out?' : 'Reset the app?',
-                    message: settings.iCloudSync
-                        ? 'Local data on this device will be removed.'
-                        : 'All notes, tasks and collections on this device will be permanently deleted.',
-                    action: isApple ? 'Sign out' : 'Delete everything',
-                  );
-                  if (!ok || !context.mounted) return;
-                  context.read<WorkspaceStore>().reset();
-                  await Attachments.deleteAll();
-                  sync.configure(enabled: false);
-                  await settings.signOut();
-                },
+              Text('Notes', style: AppType.title1.copyWith(color: c.ink)),
+              const SizedBox(height: 4),
+              Text('Version $appVersion', style: AppType.subhead.copyWith(color: c.inkSecondary)),
+              const SizedBox(height: 8),
+              Text(
+                'A calm place for your notes, tasks and ideas.',
+                textAlign: TextAlign.center,
+                style: AppType.subhead.copyWith(color: c.inkSecondary),
               ),
             ],
           ),
         ),
-        SliverToBoxAdapter(
-          child: Center(
-            child: Text('Version 1.0.0', style: AppType.footnote.copyWith(color: c.inkTertiary)),
-          ),
+        GroupedSection(
+          children: [
+            GroupedRow(
+              icon: CupertinoIcons.hand_raised,
+              title: 'Privacy',
+              onTap: () => pushSettings(context, const PrivacyPage()),
+            ),
+            GroupedRow(
+              icon: CupertinoIcons.doc_text,
+              title: 'Open-source licenses',
+              onTap: () => showLicensePage(context: context, applicationName: 'Notes', applicationVersion: appVersion),
+            ),
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpace.page + 4),
+          child: Text('Made with Flutter.', style: AppType.footnote.copyWith(color: c.inkTertiary)),
         ),
       ],
     );

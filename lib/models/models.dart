@@ -29,7 +29,11 @@ class Note {
     List<String>? tagIds,
     this.reminder,
     this.reminderRepeat = RepeatRule.none,
+    this.locked = false,
+    this.cipher,
+    List<String>? lockedFiles,
   }) : tagIds = tagIds ?? [],
+       lockedFiles = lockedFiles ?? [],
        blocks = blocks ?? (body == null || body.isEmpty ? <Block>[] : parseMarkdown(body));
 
   final String id;
@@ -58,6 +62,18 @@ class Note {
   /// Tags on this note (ids into the workspace's tag list).
   final List<String> tagIds;
 
+  /// Locked notes keep their content encrypted ([cipher]); [blocks] is empty unless the note
+  /// has been unlocked for this session.
+  bool locked;
+  String? cipher;
+
+  /// Stored names of attachments inside a locked note, so they aren't cleaned up as unused
+  /// while the content is encrypted. (Names are random ids; they reveal nothing.)
+  final List<String> lockedFiles;
+
+  /// Locked and not currently decrypted.
+  bool get sealed => locked && blocks.isEmpty && cipher != null;
+
   /// When to remind the user about this note, and how it repeats.
   DateTime? reminder;
   RepeatRule reminderRepeat;
@@ -67,7 +83,7 @@ class Note {
   String? _bodyCache;
 
   /// Plain Markdown rendering of the blocks, used for previews, search and copying.
-  String get body => _bodyCache ??= blocksToMarkdown(blocks);
+  String get body => locked ? '' : (_bodyCache ??= blocksToMarkdown(blocks));
 
   /// Call after mutating [blocks].
   void contentChanged() => _bodyCache = null;
@@ -99,12 +115,18 @@ class Note {
     return '';
   }
 
-  bool get isEmpty => title.trim().isEmpty && blocks.every((b) => b.isEmpty);
+  bool get isEmpty => !locked && title.trim().isEmpty && blocks.every((b) => b.isEmpty);
 
   Map<String, Object?> toJson() => {
     'id': id,
     'title': title,
-    'blocks': blocks.map((b) => b.toJson()).toList(),
+    // A locked note is saved only in encrypted form.
+    if (locked) ...{
+      'locked': true,
+      'cipher': cipher,
+      'files': lockedFiles,
+    } else
+      'blocks': blocks.map((b) => b.toJson()).toList(),
     if (scrollOffset > 0) 'scroll': scrollOffset,
     if (order != 0) 'order': order,
     if (tagIds.isNotEmpty) 'tags': tagIds,
@@ -131,6 +153,9 @@ class Note {
     tagIds: ((j['tags'] as List?) ?? const []).cast<String>().toList(),
     reminder: _date(j['reminder']),
     reminderRepeat: RepeatRule.values.asNameMap()[j['repeat']] ?? RepeatRule.none,
+    locked: j['locked'] == true,
+    cipher: j['cipher'] as String?,
+    lockedFiles: ((j['files'] as List?) ?? const []).cast<String>().toList(),
     emoji: j['emoji'] as String?,
     collectionId: j['collectionId'] as String?,
     pinned: j['pinned'] as bool? ?? false,

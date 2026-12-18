@@ -47,6 +47,40 @@ and audio are copied into `Application Support/attachments`; unreferenced files 
 
 Typing shortcuts: `# `, `## `, `### `, `- `, `1. `, `[] `, `> ` and ```` ``` ```` at the start of a line.
 
+### Security and privacy (`lib/security/`)
+
+- **App Lock**: Face ID / Touch ID with the device passcode as fallback (LocalAuthentication
+  `.deviceOwnerAuthentication`), lock delay, and an app-switcher privacy cover.
+- **Locked notes**: note content encrypted with AES-256-GCM (pointycastle). The key is generated on
+  device and stored in the Keychain (`WhenUnlockedThisDeviceOnly`). Open locked notes are decrypted
+  only in memory and re-encrypted on every save, so plaintext never reaches disk. A **recovery key**
+  (hex) can be shown and entered on another device.
+- **Files**: workspace, attachments and backups use iOS Data Protection `complete`; attachments are
+  stored under random names in the app's private Application Support folder.
+- **Logs**: `logError` records only error types, never messages (which can quote note text). No analytics.
+- **Not end-to-end encryption.** Synced data is protected by Apple's standard iCloud encryption; the app
+  only adds encryption for locked notes, whose key stays on the device unless you copy the recovery key.
+
+### iCloud sync (`lib/sync/`)
+
+Offline-first sync engine in Dart over a CloudKit transport (`CloudSync` in `AppDelegate.swift`,
+private database, custom zone, change tokens, `ifServerRecordUnchanged` saves). Local changes are found by
+fingerprinting each entity; versions already seen are skipped by change tag. Conflicts: notes keep the
+newest edit and save the other version as a "(conflicted copy)" note; an edit beats a delete; a note open in
+the editor is never overwritten. Retries back off (5 s → 5 min); expired tokens and deleted zones recover
+automatically. Syncs on launch, on resume, after edits and every 5 minutes while open.
+
+**Enabling CloudKit requires the paid Apple Developer Program.** With a paid team: in Xcode add the
+*iCloud* capability with *CloudKit* and the container `iCloud.com.sunillovesp.notes`, then set
+`NotesCloudKitEnabled` to `YES` in `ios/Runner/Info.plist`. Until then the app reports "Not set up" and
+everything stays on the device.
+
+### Settings, backup and export
+
+Settings has pages for Appearance, Themes (accent + tone), Typography (note font, size, spacing),
+Editor, Sorting & Layout, Notifications, Face ID & Locked Notes, Privacy, iCloud Sync, Storage, Export
+(Markdown zip), Backup (zip backup/restore + 7 daily automatic snapshots), Account and About.
+
 ### Search, tags, templates, attachments, reminders
 
 - **Search** (`lib/features/search/`): offline search across note titles and contents, folders, tags,

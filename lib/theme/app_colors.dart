@@ -44,6 +44,18 @@ enum AccentColor {
       AccentColor.values.firstWhere((a) => a.name == name, orElse: () => AccentColor.sage);
 }
 
+/// Background tone of the interface (the "theme" on top of light/dark).
+enum ThemeTone {
+  warm('Warm', Color(0xFFF7F6F2), Color(0xFFFFFEFB), Color(0xFFE7E1D6), Color(0xFF191918), Color(0xFF282826)),
+  paper('Paper', Color(0xFFF6F6F5), Color(0xFFFFFFFF), Color(0xFFE5E5E3), Color(0xFF161617), Color(0xFF242426)),
+  sepia('Sepia', Color(0xFFF4EDDF), Color(0xFFFBF6EC), Color(0xFFE6D9C0), Color(0xFF1C1915), Color(0xFF2B2620)),
+  slate('Slate', Color(0xFFF1F3F5), Color(0xFFFBFCFD), Color(0xFFDDE2E7), Color(0xFF15181C), Color(0xFF22272D));
+
+  const ThemeTone(this.label, this.lightBg, this.lightCard, this.lightLine, this.darkBg, this.darkCard);
+  final String label;
+  final Color lightBg, lightCard, lightLine, darkBg, darkCard;
+}
+
 /// Semantic colours that aren't covered by [ColorScheme], exposed as a theme extension.
 @immutable
 class AppColors extends ThemeExtension<AppColors> {
@@ -77,12 +89,12 @@ class AppColors extends ThemeExtension<AppColors> {
   final Color blue;
   final Color sage;
 
-  factory AppColors.of(Brightness b, AccentColor accent) {
+  factory AppColors.of(Brightness b, AccentColor accent, [ThemeTone tone = ThemeTone.warm]) {
     final a = accent.resolve(b);
     if (b == Brightness.dark) {
       return AppColors(
-        background: Palette.night,
-        card: Palette.nightCard,
+        background: tone.darkBg,
+        card: tone.darkCard,
         cardBorder: Palette.nightLine,
         separator: Palette.nightLine,
         ink: Palette.nightInk,
@@ -97,10 +109,10 @@ class AppColors extends ThemeExtension<AppColors> {
       );
     }
     return AppColors(
-      background: Palette.warmWhite,
-      card: Palette.paper,
-      cardBorder: Palette.softGrey,
-      separator: Palette.softGrey,
+      background: tone.lightBg,
+      card: tone.lightCard,
+      cardBorder: tone.lightLine,
+      separator: tone.lightLine,
       ink: Palette.charcoal,
       inkSecondary: Palette.inkSecondary,
       inkTertiary: Palette.inkTertiary,

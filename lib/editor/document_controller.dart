@@ -33,6 +33,9 @@ class DocumentController extends ChangeNotifier implements BlockTextHost {
   /// Called after every content change so the note can be saved.
   final VoidCallback onChanged;
 
+  /// Whether "# ", "- ", "[] " etc. at the start of a line convert the block.
+  bool markdownShortcuts = true;
+
   /// Bumped on every text change (for word counts) without rebuilding the block list.
   final textVersion = ValueNotifier(0);
 
@@ -627,7 +630,7 @@ class DocumentController extends ChangeNotifier implements BlockTextHost {
 
   /// Markdown-style shortcuts typed at the start of a text block ("# ", "- ", "[] ", "```").
   bool _applyMarkdownShortcut(Block b, BlockTextController c, String inserted, int at) {
-    if (b.type != BlockType.paragraph) return false;
+    if (!markdownShortcuts || b.type != BlockType.paragraph) return false;
     BlockType? target;
     var prefixLen = 0;
     if (inserted == ' ') {
