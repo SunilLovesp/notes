@@ -47,6 +47,19 @@ and audio are copied into `Application Support/attachments`; unreferenced files 
 
 Typing shortcuts: `# `, `## `, `### `, `- `, `1. `, `[] `, `> ` and ```` ``` ```` at the start of a line.
 
+### Tasks (`lib/features/tasks/`)
+
+- Views: Today, Upcoming (grouped by day), Overdue (with "Move all to today"), Completed (grouped by
+  completion day, "Clear completed") and All. Quick-add field uses the current view's date.
+- Priorities None/Low/Medium/High/Urgent, subtasks (reorderable), due dates, categories (editable
+  labels: Errands, Calls, Home, Health, Finance, Learning), collections, and links to notes (notes
+  show their linked tasks). Filter by priority/category/collection/linked; sort by due date,
+  priority, title or recently added.
+- Reminders are real local notifications (`flutter_local_notifications`). Permission is asked the
+  first time a reminder is set; tapping a notification opens the task. Notifications are re-synced
+  at launch.
+- The editor works on a copy: Save applies, closing with unsaved changes asks first.
+
 ### Folders and collections (`lib/features/collections/`)
 
 - Default collections: Personal, Work, Projects, Ideas, Study, Journal, plus a built-in **Archive**.

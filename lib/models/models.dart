@@ -145,7 +145,53 @@ enum NoteSort {
 
 enum NoteLayout { list, grid }
 
-enum TaskPriority { none, low, medium, high }
+enum TaskPriority {
+  none('None'),
+  low('Low'),
+  medium('Medium'),
+  high('High'),
+  urgent('Urgent');
+
+  const TaskPriority(this.label);
+  final String label;
+}
+
+/// A checklist item inside a task.
+class Subtask {
+  Subtask({String? id, required this.title, this.done = false}) : id = id ?? newId();
+
+  final String id;
+  String title;
+  bool done;
+
+  Subtask copy() => Subtask(id: id, title: title, done: done);
+
+  Map<String, Object?> toJson() => {'id': id, 'title': title, if (done) 'done': true};
+
+  factory Subtask.fromJson(Map<String, Object?> j) =>
+      Subtask(id: j['id'] as String?, title: j['title'] as String? ?? '', done: j['done'] == true);
+}
+
+/// A colour-coded label describing what kind of task something is (Errands, Calls…).
+class TaskCategory {
+  TaskCategory({String? id, required this.name, this.emoji = '🏷️', this.colorIndex = 0}) : id = id ?? newId();
+
+  final String id;
+  String name;
+  String emoji;
+
+  /// Index into the text palette (`TextPalette.colors`).
+  int colorIndex;
+
+  Map<String, Object?> toJson() => {'id': id, 'name': name, 'emoji': emoji, 'color': colorIndex};
+
+  factory TaskCategory.fromJson(Map<String, Object?> j) => TaskCategory(
+    id: j['id'] as String?,
+    name: j['name'] as String? ?? '',
+    emoji: j['emoji'] as String? ?? '🏷️',
+    colorIndex: j['color'] as int? ?? 0,
+  );
+}
 
 class TaskItem {
   TaskItem({
@@ -157,9 +203,13 @@ class TaskItem {
     this.reminder,
     this.priority = TaskPriority.none,
     this.collectionId,
+    this.categoryId,
+    List<Subtask>? subtasks,
+    List<String>? noteIds,
     required this.createdAt,
     this.completedAt,
-  });
+  }) : subtasks = subtasks ?? [],
+       noteIds = noteIds ?? [];
 
   final String id;
   String title;
@@ -169,8 +219,50 @@ class TaskItem {
   DateTime? reminder;
   TaskPriority priority;
   String? collectionId;
+  String? categoryId;
+  final List<Subtask> subtasks;
+
+  /// Notes this task is linked to.
+  final List<String> noteIds;
   final DateTime createdAt;
   DateTime? completedAt;
+
+  int get subtasksDone => subtasks.where((s) => s.done).length;
+
+  TaskItem copy() => TaskItem(
+    id: id,
+    title: title,
+    notes: notes,
+    done: done,
+    due: due,
+    reminder: reminder,
+    priority: priority,
+    collectionId: collectionId,
+    categoryId: categoryId,
+    subtasks: subtasks.map((s) => s.copy()).toList(),
+    noteIds: List.of(noteIds),
+    createdAt: createdAt,
+    completedAt: completedAt,
+  );
+
+  /// Copies every editable field from [other] (used when saving an edited copy).
+  void assignFrom(TaskItem other) {
+    title = other.title;
+    notes = other.notes;
+    done = other.done;
+    due = other.due;
+    reminder = other.reminder;
+    priority = other.priority;
+    collectionId = other.collectionId;
+    categoryId = other.categoryId;
+    subtasks
+      ..clear()
+      ..addAll(other.subtasks.map((s) => s.copy()));
+    noteIds
+      ..clear()
+      ..addAll(other.noteIds);
+    completedAt = other.completedAt;
+  }
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -181,6 +273,9 @@ class TaskItem {
     'reminder': reminder?.toIso8601String(),
     'priority': priority.name,
     'collectionId': collectionId,
+    'categoryId': ?categoryId,
+    if (subtasks.isNotEmpty) 'subtasks': subtasks.map((s) => s.toJson()).toList(),
+    if (noteIds.isNotEmpty) 'noteIds': noteIds,
     'createdAt': createdAt.toIso8601String(),
     'completedAt': completedAt?.toIso8601String(),
   };
@@ -194,9 +289,64 @@ class TaskItem {
     reminder: _date(j['reminder']),
     priority: TaskPriority.values.asNameMap()[j['priority']] ?? TaskPriority.none,
     collectionId: j['collectionId'] as String?,
+    categoryId: j['categoryId'] as String?,
+    subtasks: ((j['subtasks'] as List?) ?? const []).cast<Map<String, Object?>>().map(Subtask.fromJson).toList(),
+    noteIds: ((j['noteIds'] as List?) ?? const []).cast<String>().toList(),
     createdAt: _date(j['createdAt'])!,
     completedAt: _date(j['completedAt']),
   );
+}
+
+/// The five task views.
+enum TaskView {
+  today('Today'),
+  upcoming('Upcoming'),
+  overdue('Overdue'),
+  completed('Completed'),
+  all('All');
+
+  const TaskView(this.label);
+  final String label;
+}
+
+/// Narrows a task view. Empty sets / nulls mean "any".
+class TaskFilter {
+  const TaskFilter({this.priorities = const {}, this.categoryId, this.collectionId, this.linkedToNotes = false});
+
+  final Set<TaskPriority> priorities;
+  final String? categoryId;
+  final String? collectionId;
+  final bool linkedToNotes;
+
+  bool get isActive => priorities.isNotEmpty || categoryId != null || collectionId != null || linkedToNotes;
+
+  bool matches(TaskItem t) =>
+      (priorities.isEmpty || priorities.contains(t.priority)) &&
+      (categoryId == null || t.categoryId == categoryId) &&
+      (collectionId == null || t.collectionId == collectionId) &&
+      (!linkedToNotes || t.noteIds.isNotEmpty);
+
+  TaskFilter copyWith({
+    Set<TaskPriority>? priorities,
+    String? Function()? categoryId,
+    String? Function()? collectionId,
+    bool? linkedToNotes,
+  }) => TaskFilter(
+    priorities: priorities ?? this.priorities,
+    categoryId: categoryId != null ? categoryId() : this.categoryId,
+    collectionId: collectionId != null ? collectionId() : this.collectionId,
+    linkedToNotes: linkedToNotes ?? this.linkedToNotes,
+  );
+}
+
+enum TaskSort {
+  due('Due date'),
+  priority('Priority'),
+  title('Title'),
+  created('Recently added');
+
+  const TaskSort(this.label);
+  final String label;
 }
 
 /// How a folder orders its sub-folders and notes.

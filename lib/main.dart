@@ -6,7 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app.dart';
 import 'services/attachments.dart';
+import 'navigation.dart';
 import 'services/auth_service.dart';
+import 'services/reminders.dart';
 import 'services/sync_service.dart';
 import 'state/settings_store.dart';
 import 'state/workspace_storage.dart';
@@ -30,6 +32,22 @@ Future<void> main() async {
 
   final settings = SettingsStore(prefs);
   final workspace = WorkspaceStore(storage)..ensureDefaultCollections();
+  if (workspace.notes.isNotEmpty || workspace.tasks.isNotEmpty) workspace.ensureDefaultCategories();
+
+  // Task reminders as local notifications. Tapping one opens the task (after launch if needed).
+  String? pendingTaskId;
+  final reminders = LocalReminderScheduler(
+    onOpenTask: (id) {
+      if (!openTaskById(id)) pendingTaskId = id;
+    },
+  );
+  try {
+    await reminders.init();
+    workspace.reminders = reminders;
+    reminders.syncAll(workspace.tasks);
+  } catch (e) {
+    debugPrint('Reminders unavailable: $e');
+  }
   // Converted notes (plain text → blocks) are written back in the new format.
   workspace.flush();
   Attachments.collectGarbage(workspace.referencedAttachments);
@@ -45,4 +63,7 @@ Future<void> main() async {
       child: const NotesApp(),
     ),
   );
+  if (pendingTaskId != null) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => openTaskById(pendingTaskId!));
+  }
 }

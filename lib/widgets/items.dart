@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/format.dart';
+import '../editor/rich_text.dart';
 import '../core/haptics.dart';
 import '../features/notes/note_actions.dart';
 import '../models/models.dart';
@@ -11,6 +12,19 @@ import '../state/workspace_store.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import 'common.dart';
+
+/// Colour for a task priority (shared by rows, the editor and filters).
+Color priorityColor(BuildContext context, TaskPriority p) {
+  final c = context.colors;
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  return switch (p) {
+    TaskPriority.urgent => dark ? const Color(0xFFE07A6A) : const Color(0xFFC0392B),
+    TaskPriority.high => dark ? const Color(0xFFE0A066) : const Color(0xFFC77A2E),
+    TaskPriority.medium => dark ? const Color(0xFFD4B45A) : const Color(0xFFA8831F),
+    TaskPriority.low => c.blue,
+    TaskPriority.none => c.inkTertiary,
+  };
+}
 
 /// Emoji glyph shown in a soft rounded square; falls back to a document icon.
 class ItemGlyph extends StatelessWidget {
@@ -357,12 +371,7 @@ class TaskCheckbox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final ring = switch (priority) {
-      TaskPriority.high => const Color(0xFFC0533F),
-      TaskPriority.medium => c.sand,
-      TaskPriority.low => c.blue,
-      TaskPriority.none => c.inkTertiary,
-    };
+    final ring = priority == TaskPriority.none ? c.inkTertiary : priorityColor(context, priority);
     return Semantics(
       checked: done,
       button: true,
@@ -409,17 +418,26 @@ class TaskCheckbox extends StatelessWidget {
 }
 
 class TaskRow extends StatelessWidget {
-  const TaskRow({super.key, required this.task, this.showReminder = false, this.dense = false});
+  const TaskRow({
+    super.key,
+    required this.task,
+    this.showReminder = false,
+    this.dense = false,
+    this.showCollection = true,
+  });
 
   final TaskItem task;
   final bool showReminder;
   final bool dense;
+  final bool showCollection;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final store = context.read<WorkspaceStore>();
-    final col = store.collection(task.collectionId);
+    final col = showCollection ? store.collection(task.collectionId) : null;
+    final cat = store.category(task.categoryId);
+    final linked = store.linkedNotes(task);
     final now = DateTime.now();
     final overdue =
         !task.done &&
@@ -437,6 +455,20 @@ class TaskRow extends StatelessWidget {
         ),
       if (!showReminder && task.reminder != null && !task.done)
         Tag(label: Fmt.time(task.reminder!), icon: CupertinoIcons.bell, color: c.blue),
+      if (task.priority.index >= TaskPriority.high.index)
+        Tag(label: task.priority.label, icon: CupertinoIcons.flag_fill, color: priorityColor(context, task.priority)),
+      if (task.subtasks.isNotEmpty)
+        Tag(label: '${task.subtasksDone}/${task.subtasks.length}', icon: CupertinoIcons.checkmark_square),
+      if (cat != null)
+        Tag(
+          label: '${cat.emoji} ${cat.name}',
+          color: TextPalette.colors[cat.colorIndex % 9].text(Theme.of(context).brightness),
+        ),
+      if (linked.isNotEmpty)
+        Tag(
+          label: linked.length == 1 ? linked.first.displayTitle : '${linked.length} notes',
+          icon: CupertinoIcons.doc_text,
+        ),
       if (col != null) Tag(label: '${col.emoji} ${col.name}'),
     ];
 
@@ -460,6 +492,9 @@ class TaskRow extends StatelessWidget {
                 semanticLabel: [
                   task.title,
                   if (task.done) 'completed',
+                  if (task.priority != TaskPriority.none) '${task.priority.label} priority',
+                  if (task.subtasks.isNotEmpty) '${task.subtasksDone} of ${task.subtasks.length} subtasks done',
+                  if (cat != null) cat.name,
                   if (task.due != null) '${overdue ? 'overdue, ' : ''}due ${Fmt.relativeDay(task.due!)}',
                   if (task.reminder != null) 'reminder ${Fmt.dayAndTime(task.reminder!)}',
                 ].join(', '),

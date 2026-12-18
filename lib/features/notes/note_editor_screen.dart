@@ -15,6 +15,8 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/common.dart';
 import '../../widgets/emoji_picker.dart';
+import '../../navigation.dart';
+import '../tasks/linked_tasks.dart';
 import 'note_actions.dart';
 
 /// Full-screen block editor for one note.
@@ -127,6 +129,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
       ] else ...[
         if (_doc.canUndo) ('Undo', _doc.undo, false),
         if (_doc.canRedo) ('Redo', _doc.redo, false),
+        ('Add task for this note', () => createTask(context, linkNoteId: note.id), false),
+        if (_store.tasksLinkedTo(note.id).isNotEmpty) ('Linked tasks', () => showLinkedTasks(context, note), false),
         ('Word count and info', _showInfo, false),
         ('Copy as text', _copyAll, false),
         ('Move to…', () => moveNotesWithPicker(context, [note]), false),
@@ -427,6 +431,20 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                   ),
                 ),
               Text('Edited ${Fmt.ago(note.updatedAt)}', style: AppType.caption.copyWith(color: c.inkTertiary)),
+              if (_store.tasksLinkedTo(note.id).isNotEmpty)
+                Pressable(
+                  onTap: () => showLinkedTasks(context, note),
+                  semanticLabel: 'Linked tasks',
+                  child: Tag(
+                    label: () {
+                      final linked = _store.tasksLinkedTo(note.id);
+                      final open = linked.where((t) => !t.done).length;
+                      return '${linked.length} ${linked.length == 1 ? 'task' : 'tasks'}${open < linked.length ? ' · $open open' : ''}';
+                    }(),
+                    icon: CupertinoIcons.checkmark_square,
+                    color: c.accent,
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 14),

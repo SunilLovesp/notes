@@ -8,6 +8,7 @@ import 'package:notes/services/sync_service.dart';
 import 'package:notes/state/settings_store.dart';
 import 'package:notes/state/workspace_storage.dart';
 import 'package:notes/state/workspace_store.dart';
+import 'package:notes/widgets/items.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -222,12 +223,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Work').last);
       await tester.pumpAndSettle();
-      expect(find.text('Q1 planning'), findsOneWidget);
+      expect(find.descendant(of: find.byType(NoteRow), matching: find.text('Q1 planning')), findsOneWidget);
       expect(find.text('Meetings'), findsOneWidget);
 
       await tester.enterText(find.byType(CupertinoSearchTextField), 'risks');
       await tester.pumpAndSettle();
-      expect(find.text('Q1 planning'), findsOneWidget);
+      expect(find.descendant(of: find.byType(NoteRow), matching: find.text('Q1 planning')), findsOneWidget);
       expect(find.text('Meetings'), findsNothing);
       await tester.enterText(find.byType(CupertinoSearchTextField), '');
       await tester.pumpAndSettle();

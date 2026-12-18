@@ -15,6 +15,19 @@ import 'theme/app_colors.dart';
 import 'theme/app_theme.dart';
 import 'widgets/common.dart';
 
+/// The app's root navigator, used to open a task when a reminder notification is tapped.
+final rootNavigatorKey = GlobalKey<NavigatorState>();
+
+/// Opens a task by id from outside the widget tree (e.g. a tapped reminder). Returns false
+/// if the app isn't ready yet.
+bool openTaskById(String taskId) {
+  final ctx = rootNavigatorKey.currentContext;
+  if (ctx == null) return false;
+  final task = ctx.read<WorkspaceStore>().task(taskId);
+  if (task != null) openTask(ctx, task);
+  return true;
+}
+
 /// Opens a note full-screen above the tab bar with the native iOS push transition.
 Future<void> openNote(BuildContext context, Note note, {bool isNew = false}) {
   return Navigator.of(context, rootNavigator: true).push(
@@ -30,11 +43,19 @@ Future<void> createAndOpenNote(BuildContext context, {String? collectionId}) {
 }
 
 Future<void> openTask(BuildContext context, TaskItem task) =>
-    showAppSheet(context, builder: (_) => TaskSheet(task: task));
+    showAppSheet(context, expand: true, builder: (_) => TaskSheet(task: task));
 
-Future<void> createTask(BuildContext context, {String? collectionId, DateTime? due}) => showAppSheet(
+Future<void> createTask(
+  BuildContext context, {
+  String? collectionId,
+  DateTime? due,
+  String? linkNoteId,
+  TaskPriority? priority,
+}) => showAppSheet(
   context,
-  builder: (_) => TaskSheet(collectionId: collectionId, initialDue: due),
+  expand: true,
+  builder: (_) =>
+      TaskSheet(collectionId: collectionId, initialDue: due, linkNoteId: linkNoteId, initialPriority: priority),
 );
 
 /// Collections push inside the current tab so the tab bar stays visible.

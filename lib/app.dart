@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import 'features/onboarding/onboarding_flow.dart';
 import 'features/shell/app_shell.dart';
+import 'navigation.dart';
 import 'state/settings_store.dart';
 import 'state/workspace_store.dart';
 import 'theme/app_theme.dart';
@@ -49,6 +50,7 @@ class _NotesAppState extends State<NotesApp> {
       darkTheme: AppTheme.build(Brightness.dark, settings.accent),
       themeAnimationDuration: const Duration(milliseconds: 300),
       themeAnimationCurve: Curves.easeOut,
+      navigatorKey: rootNavigatorKey,
       navigatorObservers: [_routeObserver],
       home: AnimatedSwitcher(
         duration: const Duration(milliseconds: 500),

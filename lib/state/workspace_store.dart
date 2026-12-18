@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../editor/block.dart';
 import '../models/models.dart';
+import '../services/reminders.dart';
 import 'templates.dart';
 import 'workspace_storage.dart';
 
@@ -28,6 +29,12 @@ class WorkspaceStore extends ChangeNotifier {
   final List<Collection> collections = [];
   final List<Activity> activity = [];
 
+  final List<TaskCategory> categories = [];
+  bool _defaultCategoriesCreated = false;
+
+  /// Delivers task reminders as notifications (a no-op until the app installs a real one).
+  ReminderScheduler reminders = NoopReminderScheduler();
+
   /// How the top level of Collections is sorted.
   FolderSort rootSort = FolderSort.manual;
 
@@ -47,6 +54,8 @@ class WorkspaceStore extends ChangeNotifier {
       tasks.addAll(list('tasks').map(TaskItem.fromJson));
       collections.addAll(list('collections').map(Collection.fromJson));
       activity.addAll(list('activity').map(Activity.fromJson));
+      categories.addAll(list('categories').map(TaskCategory.fromJson));
+      _defaultCategoriesCreated = j['defaultCategories'] == true;
       rootSort = FolderSort.values.asNameMap()[j['rootSort']] ?? FolderSort.manual;
       _defaultsCreated = j['defaultCollections'] == true;
       _purgeExpiredTrash();
@@ -94,6 +103,8 @@ class WorkspaceStore extends ChangeNotifier {
     'tasks': tasks.map((e) => e.toJson()).toList(),
     'collections': collections.map((e) => e.toJson()).toList(),
     'activity': activity.map((e) => e.toJson()).toList(),
+    'categories': categories.map((e) => e.toJson()).toList(),
+    'defaultCategories': _defaultCategoriesCreated,
     'rootSort': rootSort.name,
     'defaultCollections': _defaultsCreated,
   });
@@ -124,6 +135,8 @@ class WorkspaceStore extends ChangeNotifier {
     activity.clear();
     rootSort = FolderSort.manual;
     _defaultsCreated = false;
+    categories.clear();
+    _defaultCategoriesCreated = false;
     _dirty = true;
     _save();
     notifyListeners();
@@ -466,6 +479,9 @@ class WorkspaceStore extends ChangeNotifier {
   void deleteNotesPermanently(Iterable<Note> ns) {
     final ids = ns.map((n) => n.id).toSet();
     notes.removeWhere((n) => ids.contains(n.id));
+    for (final t in tasks) {
+      t.noteIds.removeWhere(ids.contains);
+    }
     activity.removeWhere((a) => ids.contains(a.refId));
     _changed(immediate: true);
   }
@@ -500,6 +516,9 @@ class WorkspaceStore extends ChangeNotifier {
     DateTime? reminder,
     TaskPriority priority = TaskPriority.none,
     String? collectionId,
+    String? categoryId,
+    List<Subtask>? subtasks,
+    List<String>? noteIds,
   }) {
     final t = TaskItem(
       id: newId(),
@@ -508,27 +527,186 @@ class WorkspaceStore extends ChangeNotifier {
       due: due,
       reminder: reminder,
       priority: priority,
-      collectionId: collectionId,
+      collectionId: (collection(collectionId)?.isArchive ?? false) ? null : collectionId,
+      categoryId: categoryId,
+      subtasks: subtasks,
+      noteIds: noteIds,
       createdAt: DateTime.now(),
     );
     tasks.add(t);
     _log(ActivityKind.taskCreated, t.id, t.title);
     _changed(immediate: true);
+    reminders.sync(t);
     return t;
   }
 
-  void updateTask(TaskItem t) => _changed(immediate: true);
+  /// Call after editing a task's fields.
+  void updateTask(TaskItem t) {
+    _changed(immediate: true);
+    reminders.sync(t);
+  }
 
   void toggleTask(TaskItem t) {
     t.done = !t.done;
     t.completedAt = t.done ? DateTime.now() : null;
     if (t.done) _log(ActivityKind.taskCompleted, t.id, t.title);
     _changed(immediate: true);
+    reminders.sync(t);
   }
 
-  void deleteTask(TaskItem t) {
-    tasks.remove(t);
+  void toggleSubtask(TaskItem t, Subtask s) {
+    s.done = !s.done;
+    _changed(immediate: true);
+  }
+
+  /// Deletes a task and returns a function that restores it.
+  VoidCallback deleteTask(TaskItem t) {
+    final index = tasks.indexOf(t);
+    if (index < 0) return () {};
+    final removedActivity = activity.where((a) => a.refId == t.id).toList();
+    tasks.removeAt(index);
     activity.removeWhere((a) => a.refId == t.id);
+    reminders.cancel(t.id);
+    _changed(immediate: true);
+    return () {
+      if (tasks.contains(t)) return;
+      tasks.insert(index.clamp(0, tasks.length), t);
+      activity.addAll(removedActivity);
+      _changed(immediate: true);
+      reminders.sync(t);
+    };
+  }
+
+  /// Removes all completed tasks; returns a function that restores them.
+  VoidCallback clearCompleted() {
+    final done = tasks.where((t) => t.done).toList();
+    final undos = [for (final t in done) deleteTask(t)];
+    return () {
+      for (final u in undos.reversed) {
+        u();
+      }
+    };
+  }
+
+  bool isOverdue(TaskItem t) => !t.done && t.due != null && _day(t.due!).isBefore(_day(DateTime.now()));
+  bool isDueToday(TaskItem t) => !t.done && t.due != null && _day(t.due!) == _day(DateTime.now());
+
+  bool _inView(TaskItem t, TaskView view) {
+    final today = _day(DateTime.now());
+    return switch (view) {
+      TaskView.today => isDueToday(t),
+      TaskView.upcoming => !t.done && t.due != null && _day(t.due!).isAfter(today),
+      TaskView.overdue => isOverdue(t),
+      TaskView.completed => t.done,
+      TaskView.all => true,
+    };
+  }
+
+  /// Number of open tasks in a view (all completed tasks for [TaskView.completed]).
+  int countFor(TaskView view) => tasks.where((t) => _inView(t, view) && (view == TaskView.all ? !t.done : true)).length;
+
+  /// Tasks for a view, filtered and sorted.
+  List<TaskItem> tasksFor(TaskView view, {TaskFilter filter = const TaskFilter(), TaskSort sort = TaskSort.due}) {
+    final list = tasks.where((t) => _inView(t, view) && filter.matches(t)).toList();
+    int byDue(TaskItem a, TaskItem b) {
+      if (a.due == null && b.due == null) return b.priority.index.compareTo(a.priority.index);
+      if (a.due == null) return 1;
+      if (b.due == null) return -1;
+      final c = a.due!.compareTo(b.due!);
+      return c != 0 ? c : b.priority.index.compareTo(a.priority.index);
+    }
+
+    if (view == TaskView.completed) {
+      return list..sort((a, b) => (b.completedAt ?? b.createdAt).compareTo(a.completedAt ?? a.createdAt));
+    }
+    list.sort(switch (sort) {
+      TaskSort.due => byDue,
+      TaskSort.priority => (a, b) {
+        final c = b.priority.index.compareTo(a.priority.index);
+        return c != 0 ? c : byDue(a, b);
+      },
+      TaskSort.title => (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+      TaskSort.created => (a, b) => b.createdAt.compareTo(a.createdAt),
+    });
+    // In "All", open tasks come before completed ones.
+    if (view == TaskView.all) return [...list.where((t) => !t.done), ...list.where((t) => t.done)];
+    return list;
+  }
+
+  // ---------- Task ↔ note links ----------
+
+  List<TaskItem> tasksLinkedTo(String noteId) =>
+      tasks.where((t) => t.noteIds.contains(noteId)).toList()
+        ..sort((a, b) => a.done == b.done ? a.createdAt.compareTo(b.createdAt) : (a.done ? 1 : -1));
+
+  /// Linked notes that still exist and aren't deleted.
+  List<Note> linkedNotes(TaskItem t) => t.noteIds.map(note).whereType<Note>().where((n) => !n.isTrashed).toList();
+
+  void linkTaskToNote(TaskItem t, String noteId) {
+    if (t.noteIds.contains(noteId)) return;
+    t.noteIds.add(noteId);
+    _changed(immediate: true);
+  }
+
+  void unlinkTaskFromNote(TaskItem t, String noteId) {
+    t.noteIds.remove(noteId);
+    _changed(immediate: true);
+  }
+
+  // ---------- Task categories ----------
+
+  TaskCategory? category(String? id) => id == null ? null : categories.where((c) => c.id == id).firstOrNull;
+
+  TaskCategory createCategory({required String name, String emoji = '🏷️', int colorIndex = 0}) {
+    final c = TaskCategory(name: name.trim(), emoji: emoji, colorIndex: colorIndex);
+    categories.add(c);
+    _changed(immediate: true);
+    return c;
+  }
+
+  void updateCategory(TaskCategory c, {String? name, String? emoji, int? colorIndex}) {
+    if (name != null && name.trim().isNotEmpty) c.name = name.trim();
+    if (emoji != null) c.emoji = emoji;
+    if (colorIndex != null) c.colorIndex = colorIndex;
+    _changed(immediate: true);
+  }
+
+  /// Deletes a category (its tasks stay, uncategorised). Returns an undo function.
+  VoidCallback deleteCategory(TaskCategory c) {
+    final index = categories.indexOf(c);
+    final affected = tasks.where((t) => t.categoryId == c.id).toList();
+    categories.remove(c);
+    for (final t in affected) {
+      t.categoryId = null;
+    }
+    _changed(immediate: true);
+    return () {
+      categories.insert(index.clamp(0, categories.length), c);
+      for (final t in affected) {
+        t.categoryId = c.id;
+      }
+      _changed(immediate: true);
+    };
+  }
+
+  static const defaultCategories = [
+    ('Errands', '🛒', 2),
+    ('Calls', '📞', 5),
+    ('Home', '🏠', 1),
+    ('Health', '🩺', 4),
+    ('Finance', '💰', 3),
+    ('Learning', '📚', 6),
+  ];
+
+  /// Adds the default task categories once (deleted ones aren't recreated).
+  void ensureDefaultCategories() {
+    if (_defaultCategoriesCreated) return;
+    for (final (name, emoji, color) in defaultCategories) {
+      if (!categories.any((c) => c.name.toLowerCase() == name.toLowerCase())) {
+        categories.add(TaskCategory(name: name, emoji: emoji, colorIndex: color));
+      }
+    }
+    _defaultCategoriesCreated = true;
     _changed(immediate: true);
   }
 
@@ -735,6 +913,7 @@ class WorkspaceStore extends ChangeNotifier {
   /// Gives a new workspace the default collections and a few example items.
   void seedStarterContent() {
     ensureDefaultCollections();
+    ensureDefaultCategories();
     if (notes.isNotEmpty || tasks.isNotEmpty) return;
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -765,27 +944,52 @@ class WorkspaceStore extends ChangeNotifier {
     );
     ideas.favorite = true;
 
-    createNote(
+    final q1 = createNote(
       title: 'Q1 planning',
       emoji: '🎯',
       body: '# Goals\n- Ship the redesign\n- Hire two engineers\n\n# Risks\n- Timeline is tight',
       collectionId: work.id,
     );
 
-    createTask(title: 'Review this week\'s priorities', due: today, priority: TaskPriority.high, collectionId: work.id);
-    createTask(title: 'Water the plants', due: today, collectionId: personal.id);
+    String? cat(String name) => categories.where((c) => c.name == name).firstOrNull?.id;
+    createTask(
+      title: 'Review this week\'s priorities',
+      due: today,
+      priority: TaskPriority.high,
+      collectionId: work.id,
+      noteIds: [q1.id],
+    );
+    createTask(title: 'Water the plants', due: today, collectionId: personal.id, categoryId: cat('Home'));
     createTask(
       title: 'Call the dentist',
       due: today.add(const Duration(days: 1)),
       reminder: today.add(const Duration(days: 1, hours: 10)),
+      priority: TaskPriority.medium,
       collectionId: personal.id,
+      categoryId: cat('Calls'),
     );
     createTask(
       title: 'Prepare team sync agenda',
       due: today.add(const Duration(days: 2)),
       reminder: today.add(const Duration(days: 2, hours: 9)),
-      priority: TaskPriority.medium,
+      priority: TaskPriority.urgent,
       collectionId: work.id,
+      subtasks: [
+        Subtask(title: 'Collect updates from the team', done: true),
+        Subtask(title: 'Draft the agenda'),
+        Subtask(title: 'Share before the meeting'),
+      ],
+      noteIds: [q1.id],
+    );
+    createTask(
+      title: 'Buy groceries',
+      due: today.add(const Duration(days: 3)),
+      categoryId: cat('Errands'),
+      subtasks: [
+        Subtask(title: 'Oat milk'),
+        Subtask(title: 'Coffee beans'),
+        Subtask(title: 'Basil'),
+      ],
     );
     _changed(immediate: true);
   }
