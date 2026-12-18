@@ -177,6 +177,31 @@ Purchases use **StoreKit 2** (`PlusStore` in `AppDelegate.swift`; `PlusStore` in
   testing*. For a release build on your own device, build with
   `flutter run --release --dart-define=NOTES_PLUS_DEV_UNLOCK=true`. Never ship that flag.
 
+### Future AI (`lib/intelligence/`) — not in version one
+
+Version one has **no AI features and no AI buttons or placeholders**. The architecture leaves room for
+them:
+
+- **Service interfaces** for each planned feature — `NoteSummarizer` (summaries), `GrammarChecker`,
+  `SemanticIndex` (semantic search), `NotesChat` (chat with your notes, with citations),
+  `Categorizer` (collection/tag suggestions), `Transcriber` (audio blocks), `TitleSuggester`.
+  `IntelligenceServices` holds them; the app provides `IntelligenceServices.none`. Any UI must check
+  `supports(feature)` and show nothing when it's false.
+- **`NoteDocument`** is the only way note content may reach a service: plain text with tags and
+  collection, attachments by display name only. It returns nothing for locked, deleted or empty
+  notes, and carries a content fingerprint for caching (pinning or moving doesn't change it).
+- **`planIndexUpdate`** works out what an index or cache must add, update or drop — including notes
+  that were locked or deleted since they were indexed.
+- **Forward-compatible data:** unknown fields on notes and blocks, and unknown top-level sections of
+  the workspace, are kept through load, save, sync, backup restore and undo. A future version can add
+  e.g. a summary or a transcript without this version erasing it. Locking a note drops those fields.
+
+Rules for implementing them: opt-in per feature; prefer on-device processing (Apple's on-device
+models, Speech framework); say clearly when content leaves the device and never call that end-to-end
+encrypted; never log note content or model input/output; results are suggestions the user accepts.
+Tests in `test/intelligence_test.dart` fail if UI code starts using the module or shows "AI" text
+before then.
+
 ## Setup still required in Xcode
 
 - **Sign in with Apple:** open `ios/Runner.xcworkspace`, select the Runner target →

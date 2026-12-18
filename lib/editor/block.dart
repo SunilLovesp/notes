@@ -183,7 +183,7 @@ class Block {
     url: url,
     date: date,
     includeTime: includeTime,
-  );
+  )..extra = extra;
 
   /// Plain text that counts toward word and character totals.
   String get searchableText => switch (type) {
@@ -193,7 +193,16 @@ class Block {
     _ => text.text,
   };
 
+  /// Fields from a newer version of the app, kept so saving here doesn't erase them.
+  Map<String, Object?> extra = const {};
+
+  static const _knownKeys = {
+    'id', 'type', 'text', 'indent', 'checked', 'collapsed', 'emoji', 'color', 'language', 'rows', //
+    'headerRow', 'file', 'fileName', 'fileSize', 'caption', 'url', 'date', 'includeTime',
+  };
+
   Map<String, Object?> toJson() => {
+    ...extra,
     'id': id,
     'type': type.name,
     if (text.text.isNotEmpty) 'text': text.toJson(),
@@ -214,26 +223,31 @@ class Block {
     if (includeTime) 'includeTime': true,
   };
 
-  factory Block.fromJson(Map<String, Object?> j) => Block(
-    id: j['id'] as String?,
-    type: BlockType.values.asNameMap()[j['type']] ?? BlockType.paragraph,
-    text: RichContent.fromJson(j['text']),
-    indent: (j['indent'] as int? ?? 0).clamp(0, maxIndent),
-    checked: j['checked'] == true,
-    collapsed: j['collapsed'] == true,
-    emoji: j['emoji'] as String?,
-    colorIndex: j['color'] as int?,
-    language: j['language'] as String?,
-    rows: (j['rows'] as List?)?.map((r) => (r as List).map((c) => c.toString()).toList()).toList(),
-    headerRow: j['headerRow'] as bool? ?? true,
-    file: j['file'] as String?,
-    fileName: j['fileName'] as String?,
-    fileSize: j['fileSize'] as int?,
-    caption: j['caption'] as String?,
-    url: j['url'] as String?,
-    date: j['date'] == null ? null : DateTime.tryParse(j['date'] as String),
-    includeTime: j['includeTime'] == true,
-  );
+  factory Block.fromJson(Map<String, Object?> j) =>
+      Block(
+          id: j['id'] as String?,
+          type: BlockType.values.asNameMap()[j['type']] ?? BlockType.paragraph,
+          text: RichContent.fromJson(j['text']),
+          indent: (j['indent'] as int? ?? 0).clamp(0, maxIndent),
+          checked: j['checked'] == true,
+          collapsed: j['collapsed'] == true,
+          emoji: j['emoji'] as String?,
+          colorIndex: j['color'] as int?,
+          language: j['language'] as String?,
+          rows: (j['rows'] as List?)?.map((r) => (r as List).map((c) => c.toString()).toList()).toList(),
+          headerRow: j['headerRow'] as bool? ?? true,
+          file: j['file'] as String?,
+          fileName: j['fileName'] as String?,
+          fileSize: j['fileSize'] as int?,
+          caption: j['caption'] as String?,
+          url: j['url'] as String?,
+          date: j['date'] == null ? null : DateTime.tryParse(j['date'] as String),
+          includeTime: j['includeTime'] == true,
+        )
+        ..extra = {
+          for (final e in j.entries)
+            if (!_knownKeys.contains(e.key)) e.key: e.value,
+        };
 }
 
 // ---------------------------------------------------------------------------

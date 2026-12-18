@@ -32,8 +32,10 @@ class Note {
     this.locked = false,
     this.cipher,
     List<String>? lockedFiles,
+    Map<String, Object?>? extra,
   }) : tagIds = tagIds ?? [],
        lockedFiles = lockedFiles ?? [],
+       extra = extra ?? {},
        blocks = blocks ?? (body == null || body.isEmpty ? <Block>[] : parseMarkdown(body));
 
   final String id;
@@ -117,7 +119,19 @@ class Note {
 
   bool get isEmpty => !locked && title.trim().isEmpty && blocks.every((b) => b.isEmpty);
 
+  /// Fields this version doesn't know about (written by a newer version of the app, e.g. future
+  /// AI-derived data), kept so that saving or syncing from this version doesn't erase them.
+  /// Dropped when the note is locked, because they may describe its content.
+  final Map<String, Object?> extra;
+
+  static const _knownKeys = {
+    'id', 'title', 'locked', 'cipher', 'files', 'blocks', 'body', 'scroll', 'order', 'tags', //
+    'reminder', 'repeat', 'emoji', 'collectionId', 'pinned', 'favorite', 'archived', 'deletedAt',
+    'createdAt', 'updatedAt',
+  };
+
   Map<String, Object?> toJson() => {
+    if (!locked) ...extra,
     'id': id,
     'title': title,
     // A locked note is saved only in encrypted form.
@@ -164,6 +178,12 @@ class Note {
     deletedAt: _date(j['deletedAt']),
     createdAt: _date(j['createdAt'])!,
     updatedAt: _date(j['updatedAt'])!,
+    extra: j['locked'] == true
+        ? null
+        : {
+            for (final e in j.entries)
+              if (!_knownKeys.contains(e.key)) e.key: e.value,
+          },
   );
 }
 

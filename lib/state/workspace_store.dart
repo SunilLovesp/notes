@@ -81,6 +81,12 @@ class WorkspaceStore extends ChangeNotifier {
       customTemplates.addAll(list('templates').map(NoteTemplate.fromJson));
       savedSearches.addAll(list('searches').map(SavedSearch.fromJson));
       _defaultCategoriesCreated = j['defaultCategories'] == true;
+      _unknownSections
+        ..clear()
+        ..addAll({
+          for (final e in j.entries)
+            if (!_knownSections.contains(e.key)) e.key: e.value,
+        });
       rootSort = FolderSort.values.asNameMap()[j['rootSort']] ?? FolderSort.manual;
       _defaultsCreated = j['defaultCollections'] == true;
       _purgeExpiredTrash();
@@ -128,7 +134,16 @@ class WorkspaceStore extends ChangeNotifier {
     return jsonEncode(_toJson());
   }
 
+  /// Top-level sections written by a newer version of the app (e.g. a future AI index or
+  /// chat history), kept so saving from this version doesn't erase them.
+  final _unknownSections = <String, Object?>{};
+  static const _knownSections = {
+    'notes', 'tasks', 'collections', 'activity', 'categories', 'tags', 'templates', 'searches', //
+    'defaultCategories', 'rootSort', 'defaultCollections', 'sync',
+  };
+
   Map<String, Object?> _toJson() => ({
+    ..._unknownSections,
     'notes': notes.map((e) => e.toJson()).toList(),
     'tasks': tasks.map((e) => e.toJson()).toList(),
     'collections': collections.map((e) => e.toJson()).toList(),
@@ -191,8 +206,9 @@ class WorkspaceStore extends ChangeNotifier {
   void lockNote(Note n, Uint8List key, {bool keepOpen = false}) {
     noteKey = key;
     n.locked = true;
-    // Plain-text versions would defeat the lock.
+    // Plain-text versions — or data derived from the content — would defeat the lock.
     history.forget(n.id);
+    n.extra.clear();
     _unsealed.add(n.id);
     _refreshCiphers();
     if (keepOpen) {
@@ -302,6 +318,9 @@ class WorkspaceStore extends ChangeNotifier {
     savedSearches
       ..clear()
       ..addAll(other.savedSearches);
+    _unknownSections
+      ..clear()
+      ..addAll(other._unknownSections);
     rootSort = other.rootSort;
     _defaultsCreated = other._defaultsCreated;
     _defaultCategoriesCreated = other._defaultCategoriesCreated;
@@ -383,6 +402,9 @@ class WorkspaceStore extends ChangeNotifier {
             ..addAll(b.lockedFiles);
           _unsealed.remove(a.id);
           if (b.locked) history.forget(a.id);
+          a.extra
+            ..clear()
+            ..addAll(b.extra);
           a.replaceContent(b.blocks);
         });
       case 'task':
@@ -469,6 +491,7 @@ class WorkspaceStore extends ChangeNotifier {
     tags.clear();
     customTemplates.clear();
     savedSearches.clear();
+    _unknownSections.clear();
     history.clear();
     _dirty = true;
     _save();
