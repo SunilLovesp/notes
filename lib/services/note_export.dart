@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
+import 'package:archive/archive_io.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter/widgets.dart' show Color;
 import 'package:pdf/pdf.dart';
@@ -393,7 +393,15 @@ String _page(String title, String body, {String back = ''}) =>
 /// Exports every note as a small website: an index grouped by collection, one page per note,
 /// and attachments. Locked notes are listed without content. Returns the zip's path.
 Future<String> exportHtmlZip(WorkspaceStore store, {Directory? outDir}) async {
-  final archive = Archive();
+  final dir = outDir ?? Directory.systemTemp;
+  final now = DateTime.now();
+  final stamp =
+      '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
+      '${now.hour.toString().padLeft(2, '0')}.${now.minute.toString().padLeft(2, '0')}';
+  final outPath = '${dir.path}/Notes Website $stamp.zip';
+  // Attachments are streamed from disk, so large files never have to fit in memory.
+  final zip = ZipFileEncoder()..create(outPath);
+  final added = <String>{};
   final used = <String>{};
   String slug(String s) {
     final base = s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '');
@@ -406,7 +414,7 @@ Future<String> exportHtmlZip(WorkspaceStore store, {Directory? outDir}) async {
     return name;
   }
 
-  archive.addFile(ArchiveFile.string('style.css', _css));
+  zip.addArchiveFile(ArchiveFile.string('style.css', _css));
   final groups = <String, List<(Note, String)>>{};
   for (final n in store.notesByRecent) {
     final page = 'notes/${slug(n.displayTitle)}.html';
@@ -419,9 +427,7 @@ Future<String> exportHtmlZip(WorkspaceStore store, {Directory? outDir}) async {
       final included = <String>{};
       for (final b in n.blocks.where((b) => b.file != null && Attachments.exists(b.file))) {
         final path = 'attachments/${b.file}';
-        if (archive.find(path) == null) {
-          archive.addFile(ArchiveFile.bytes(path, await Attachments.file(b.file!).readAsBytes()));
-        }
+        if (added.add(path)) await zip.addFile(Attachments.file(b.file!), path, ZipFileEncoder.store);
         included.add(b.file!);
       }
       body = blocksToHtml(
@@ -429,7 +435,7 @@ Future<String> exportHtmlZip(WorkspaceStore store, {Directory? outDir}) async {
         attachmentHref: (b) => b.file != null && included.contains(b.file) ? '../attachments/${b.file}' : null,
       );
     }
-    archive.addFile(
+    zip.addArchiveFile(
       ArchiveFile.string(
         page,
         _page(
@@ -457,14 +463,7 @@ Future<String> exportHtmlZip(WorkspaceStore store, {Directory? outDir}) async {
     }
     index.write('</ul>');
   }
-  archive.addFile(ArchiveFile.string('index.html', _page('Notes', index.toString())));
-
-  final dir = outDir ?? Directory.systemTemp;
-  final now = DateTime.now();
-  final stamp =
-      '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
-      '${now.hour.toString().padLeft(2, '0')}.${now.minute.toString().padLeft(2, '0')}';
-  final out = File('${dir.path}/Notes Website $stamp.zip');
-  await out.writeAsBytes(ZipEncoder().encodeBytes(archive), flush: true);
-  return out.path;
+  zip.addArchiveFile(ArchiveFile.string('index.html', _page('Notes', index.toString())));
+  await zip.close();
+  return outPath;
 }

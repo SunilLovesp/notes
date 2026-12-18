@@ -6,6 +6,8 @@ import 'features/shell/app_shell.dart';
 import 'main.dart' show applyPendingNotificationActions;
 import 'navigation.dart';
 import 'premium/plus.dart';
+import 'services/native_bridge.dart';
+import 'services/system_integration.dart';
 import 'theme/app_colors.dart';
 import 'security/app_lock.dart';
 import 'sync/sync_engine.dart';
@@ -30,17 +32,52 @@ class _NotesAppState extends State<NotesApp> {
     super.initState();
     // Write pending edits whenever the app might be suspended or closed.
     final store = context.read<WorkspaceStore>();
+    final integration = context.read<SystemIntegration?>();
+    final settings = context.read<SettingsStore>();
+    if (integration != null) {
+      integration.start();
+      settings.addListener(integration.schedulePublish);
+    }
+    // Links from widgets, Siri and Shortcuts; items queued by the Share extension and Siri.
+    NativeBridge.on('openLink', (raw) {
+      final link = AppLink.parse('$raw');
+      if (link != null) openAppLink(link);
+    });
+    NativeBridge.on('inboxChanged', (_) => _importInbox());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _importInbox();
+      for (final raw in await NativeBridge.linksReady()) {
+        final link = AppLink.parse(raw);
+        if (link != null) await openAppLink(link);
+      }
+    });
+    void suspend() {
+      store.flush();
+      integration?.publish();
+    }
+
     _lifecycle = AppLifecycleListener(
       onInactive: store.flush,
-      onHide: store.flush,
+      onHide: suspend,
       onPause: store.flush,
       onDetach: store.flush,
       // Apply notification actions chosen while the app was in the background.
       onResume: () {
         applyPendingNotificationActions(store);
+        _importInbox();
         context.read<SyncEngine?>()?.onResume();
       },
     );
+  }
+
+  Future<void> _importInbox() async {
+    final integration = context.read<SystemIntegration?>();
+    if (integration == null) return;
+        final result = await integration.importInbox();
+    final ctx = rootNavigatorKey.currentContext;
+    // Saved either way; the confirmation waits until onboarding is out of the way.
+    if (!mounted || !context.read<SettingsStore>().onboardingComplete) return;
+    if (result.message != null && ctx != null && ctx.mounted) showAppSnackBar(ctx, result.message!);
   }
 
   @override

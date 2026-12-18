@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:archive/archive.dart';
+import 'package:archive/archive_io.dart';
 
 import '../core/log.dart';
 import '../editor/block.dart';
@@ -67,28 +67,36 @@ abstract final class Backups {
   }
 
   /// A zip with the workspace and all attachments. Returns the file's path.
+  /// Attachments are streamed into the zip from disk (and stored, not re-compressed), so large
+  /// videos and PDFs never have to fit in memory.
   static Future<String> createBackupZip(WorkspaceStore store) async {
-    final archive = Archive()..addFile(ArchiveFile.string('workspace.json', store.exportJson()));
-    for (final name in store.referencedAttachments) {
-      if (Attachments.exists(name)) {
-        archive.addFile(ArchiveFile.bytes('attachments/$name', await Attachments.file(name).readAsBytes()));
+    final out = '${Directory.systemTemp.path}/Notes Backup ${_stamp(DateTime.now())}.zip';
+    final zip = ZipFileEncoder()..create(out);
+    try {
+      zip.addArchiveFile(ArchiveFile.string('workspace.json', store.exportJson()));
+      for (final name in store.referencedAttachments) {
+        if (Attachments.exists(name)) {
+          await zip.addFile(Attachments.file(name), 'attachments/$name', ZipFileEncoder.store);
+        }
       }
+    } finally {
+      await zip.close();
     }
-    final out = File('${Directory.systemTemp.path}/Notes Backup ${_stamp(DateTime.now())}.zip');
-    await out.writeAsBytes(ZipEncoder().encodeBytes(archive), flush: true);
-    return out.path;
+    return out;
   }
 
   /// Restores from a backup zip (or a bare workspace .json). Returns an error message or null.
   static Future<String?> restoreBackupFile(WorkspaceStore store, String path) async {
+    InputFileStream? input;
     try {
-      final bytes = await File(path).readAsBytes();
       String? json;
       final files = <ArchiveFile>[];
       if (path.toLowerCase().endsWith('.json')) {
-        json = utf8.decode(bytes);
+        json = await File(path).readAsString();
       } else {
-        final archive = ZipDecoder().decodeBytes(bytes);
+        // Read from disk as needed rather than loading the whole backup into memory.
+        input = InputFileStream(path);
+        final archive = ZipDecoder().decodeStream(input);
         json = archive.find('workspace.json') == null ? null : utf8.decode(archive.find('workspace.json')!.content);
         files.addAll(archive.files.where((f) => f.isFile && f.name.startsWith('attachments/')));
       }
@@ -97,19 +105,28 @@ abstract final class Backups {
       for (final f in files) {
         final name = f.name.substring('attachments/'.length);
         if (name.isEmpty || name.contains('/') || !Attachments.isReady || Attachments.exists(name)) continue;
-        await Attachments.file(name).writeAsBytes(f.content, flush: true);
+        final out = OutputFileStream(Attachments.file(name).path);
+        try {
+          f.writeContent(out);
+        } finally {
+          await out.close();
+        }
       }
       return store.restoreFromJson(json) ? null : 'This backup couldn\'t be read.';
     } catch (e) {
       logError('Restore failed', e);
       return 'This backup couldn\'t be read.';
+    } finally {
+      await input?.close();
     }
   }
 
   /// Exports every note as Markdown, in folders matching your collections, with attachments.
   /// Locked notes are listed but their content isn't exported. Returns the zip's path.
   static Future<String> exportMarkdownZip(WorkspaceStore store) async {
-    final archive = Archive();
+    final outPath = '${Directory.systemTemp.path}/Notes Export ${_stamp(DateTime.now())}.zip';
+    final zip = ZipFileEncoder()..create(outPath);
+    final added = <String>{};
     final used = <String>{};
     String safe(String s) => s.replaceAll(RegExp(r'[\\/:*?"<>|]'), '-').trim();
     for (final n in store.notesByRecent) {
@@ -129,16 +146,13 @@ abstract final class Backups {
         buf.writeln(blocksToMarkdown(n.blocks));
         for (final b in n.blocks.where((b) => b.file != null && Attachments.exists(b.file))) {
           final att = 'attachments/${b.file}';
-          if (archive.find(att) == null) {
-            archive.addFile(ArchiveFile.bytes(att, await Attachments.file(b.file!).readAsBytes()));
-          }
+          if (added.add(att)) await zip.addFile(Attachments.file(b.file!), att, ZipFileEncoder.store);
           buf.writeln('\n[${b.fileName ?? b.file}](${'../' * (path.split('/').length - 1)}$att)');
         }
       }
-      archive.addFile(ArchiveFile.string(path, buf.toString()));
+      zip.addArchiveFile(ArchiveFile.string(path, buf.toString()));
     }
-    final out = File('${Directory.systemTemp.path}/Notes Export ${_stamp(DateTime.now())}.zip');
-    await out.writeAsBytes(ZipEncoder().encodeBytes(archive), flush: true);
-    return out.path;
+    await zip.close();
+    return outPath;
   }
 }

@@ -37,6 +37,23 @@ abstract final class Attachments {
     return (name: name, size: await dest.length());
   }
 
+  /// Takes ownership of a file the app may move (e.g. from the Share extension's inbox): it's
+  /// renamed into storage, which is instant even for large videos; copied if that isn't possible.
+  static Future<({String name, int size})> adopt(String path, {required String originalName}) async {
+    final dot = originalName.lastIndexOf('.');
+    final ext = dot > 0 ? originalName.substring(dot).replaceAll(RegExp(r'[^\w.]'), '').toLowerCase() : '';
+    final name = '${newId()}$ext';
+    final dest = file(name);
+    final src = File(path);
+    try {
+      await src.rename(dest.path);
+    } on FileSystemException {
+      await src.copy(dest.path);
+      await src.delete();
+    }
+    return (name: name, size: await dest.length());
+  }
+
   /// Deletes stored files no note refers to any more (run at startup).
   static Future<void> collectGarbage(Set<String> referenced) async {
     if (_dir == null || !await _dir!.exists()) return;

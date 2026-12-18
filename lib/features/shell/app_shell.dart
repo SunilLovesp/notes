@@ -11,6 +11,10 @@ import '../notes/notes_screen.dart';
 import '../settings/settings_screen.dart';
 import '../tasks/tasks_screen.dart';
 
+/// The shell's tab controller, for switching tabs from outside the widget tree (links from
+/// widgets, Siri and notifications).
+CupertinoTabController? activeTabController;
+
 enum AppTab {
   home('Home', CupertinoIcons.house, CupertinoIcons.house_fill),
   notes('Notes', CupertinoIcons.doc_text, CupertinoIcons.doc_text_fill),
@@ -61,6 +65,7 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    activeTabController = _controller;
     _controller.addListener(() {
       if (_controller.index != _lastIndex) {
         Haptics.selection();
@@ -71,6 +76,7 @@ class _AppShellState extends State<AppShell> {
 
   @override
   void dispose() {
+    if (activeTabController == _controller) activeTabController = null;
     _controller.dispose();
     _chrome.dispose();
     super.dispose();

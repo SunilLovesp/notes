@@ -87,8 +87,16 @@ class Note {
   /// Plain Markdown rendering of the blocks, used for previews, search and copying.
   String get body => locked ? '' : (_bodyCache ??= blocksToMarkdown(blocks));
 
+  String? _searchCache;
+
+  /// Lower-cased [body], cached for search.
+  String get searchBody => _searchCache ??= body.toLowerCase();
+
   /// Call after mutating [blocks].
-  void contentChanged() => _bodyCache = null;
+  void contentChanged() {
+    _bodyCache = null;
+    _searchCache = null;
+  }
 
   void setTagIdsFrom(List<String> ids) {
     tagIds

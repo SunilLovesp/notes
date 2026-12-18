@@ -72,6 +72,9 @@ class SettingsStore extends ChangeNotifier {
   bool spellCheck = true;
   bool smartPunctuation = true;
   bool showWordCount = true;
+
+  /// Whether widgets may show note titles, previews and task names.
+  bool widgetContent = true;
   TaskView defaultTaskView = TaskView.today;
   TaskSort defaultTaskSort = TaskSort.due;
   bool autoBackup = true;
@@ -136,6 +139,7 @@ class SettingsStore extends ChangeNotifier {
     spellCheck = p.getBool('spellCheck') ?? true;
     smartPunctuation = p.getBool('smartPunct') ?? true;
     showWordCount = p.getBool('wordCount') ?? true;
+    widgetContent = p.getBool('widgetContent') ?? true;
     defaultTaskView = TaskView.values.asNameMap()[p.getString('taskView')] ?? TaskView.today;
     defaultTaskSort = TaskSort.values.asNameMap()[p.getString('taskSort')] ?? TaskSort.due;
     autoBackup = p.getBool('autoBackup') ?? true;
@@ -179,6 +183,12 @@ class SettingsStore extends ChangeNotifier {
     if (appLock != null) _prefs.setBool('appLock', appLockEnabled = appLock);
     if (lockAfter != null) _prefs.setInt('lockAfter', lockAfterMinutes = lockAfter);
     if (hideSwitcher != null) _prefs.setBool('hideSwitcher', hideInAppSwitcher = hideSwitcher);
+    notifyListeners();
+  }
+
+  void setWidgetContent(bool on) {
+    widgetContent = on;
+    _prefs.setBool('widgetContent', on);
     notifyListeners();
   }
 

@@ -92,10 +92,24 @@ abstract final class NativeBridge {
   static Future<List?> storeEntitlements() => _call<List>('storeEntitlements');
   static Future<List?> storeRestore() => _call<List>('storeRestore');
 
-  /// Called when StoreKit reports a change (purchase elsewhere, refund, renewal).
-  static set onEntitlementsChanged(VoidCallback callback) {
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'entitlementsChanged') callback();
-    });
+  static final _handlers = <String, void Function(Object? arguments)>{};
+
+  /// Handles a call from the iOS side (one handler per method).
+  static void on(String method, void Function(Object? arguments) handler) {
+    _handlers[method] = handler;
+    _channel.setMethodCallHandler((call) async => _handlers[call.method]?.call(call.arguments));
   }
+
+  /// Called when StoreKit reports a change (purchase elsewhere, refund, renewal).
+  static set onEntitlementsChanged(VoidCallback callback) => on('entitlementsChanged', (_) => callback());
+
+  // ---------- Widgets, Share extension, Siri & Shortcuts ----------
+
+  /// The App Group container shared with the widgets and extensions, or null if unavailable.
+  static Future<String?> appGroupPath() => _call<String>('appGroupPath');
+
+  static Future<void> reloadWidgets() => _call<void>('reloadWidgets');
+
+  /// Tells iOS the app can handle links now; returns links that arrived before (cold launch).
+  static Future<List<String>> linksReady() async => ((await _call<List>('linksReady')) ?? const []).cast<String>();
 }

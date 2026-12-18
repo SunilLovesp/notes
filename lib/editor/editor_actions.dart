@@ -127,6 +127,9 @@ Future<Block?> pickImageBlock(BuildContext context) async {
         source: source == 'camera' ? ImageSource.camera : ImageSource.gallery,
         maxWidth: 2600,
         imageQuality: 88,
+        // The system photo picker runs outside the app and needs no Photos permission; asking for
+        // full metadata would trigger a permission prompt, so don't.
+        requestFullMetadata: false,
       );
     }
     if (picked == null) return null;

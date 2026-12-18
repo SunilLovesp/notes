@@ -235,7 +235,15 @@ class _ImageViewer extends StatelessWidget {
             child: InteractiveViewer(
               maxScale: 5,
               child: Center(
-                child: Hero(tag: 'image-${block.id}', child: Image.file(Attachments.file(block.file!))),
+                child: Hero(
+                  tag: 'image-${block.id}',
+                  // Decoded at up to twice the screen's pixel width: sharp when zoomed in, without
+                  // holding a full-resolution camera photo (≈200 MB) in memory.
+                  child: Image.file(
+                    Attachments.file(block.file!),
+                    cacheWidth: (MediaQuery.sizeOf(context).width * MediaQuery.devicePixelRatioOf(context) * 2).round(),
+                  ),
+                ),
               ),
             ),
           ),

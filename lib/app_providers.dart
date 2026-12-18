@@ -3,6 +3,7 @@ import 'package:provider/single_child_widget.dart';
 
 import 'intelligence/intelligence.dart';
 import 'premium/plus.dart';
+import 'services/system_integration.dart';
 import 'state/version_history.dart';
 import 'security/app_lock.dart';
 import 'security/authenticator.dart';
@@ -22,6 +23,7 @@ List<SingleChildWidget> appProviders({
   SecureStore? secure,
   PlusStore? plus,
   IntelligenceServices intelligence = IntelligenceServices.none,
+  SystemIntegration? integration,
 }) {
   final auth = authenticator ?? DeviceAuthenticator();
   return [
@@ -41,6 +43,7 @@ List<SingleChildWidget> appProviders({
     ChangeNotifierProvider<VersionHistory>.value(value: workspace.history),
     // Extension point for future intelligence features; none exist in version one.
     Provider<IntelligenceServices>.value(value: intelligence),
+    Provider<SystemIntegration?>.value(value: integration),
     ChangeNotifierProvider<PlusStore>(create: (_) => plus ?? PlusStore(settings.prefs, FakeStoreBackend())),
     Provider(create: (_) => AuthService()),
   ];

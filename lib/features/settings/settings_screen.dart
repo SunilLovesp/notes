@@ -21,6 +21,7 @@ import 'notification_settings.dart';
 import 'personalize_pages.dart';
 import 'plus_pages.dart';
 import 'security_pages.dart';
+import 'system_pages.dart';
 import 'settings_widgets.dart';
 
 const appVersion = '1.0.0';
@@ -102,6 +103,11 @@ class SettingsScreen extends StatelessWidget {
                 title: 'Notifications',
                 value: s.notificationsEnabled ? 'On' : 'Off',
                 onTap: () => go(const SettingsPage(title: 'Notifications', children: [NotificationSettingsSection()])),
+              ),
+              GroupedRow(
+                icon: CupertinoIcons.square_grid_2x2,
+                title: 'Widgets & Siri',
+                onTap: () => go(const WidgetsSiriPage()),
               ),
             ],
           ),

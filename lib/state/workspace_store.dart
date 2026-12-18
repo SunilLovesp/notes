@@ -2,6 +2,8 @@ import '../core/log.dart';
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 
@@ -17,11 +19,27 @@ import 'workspace_storage.dart';
 /// Data is stored locally as JSON; frequent edits (typing) are batched so the editor stays smooth,
 /// and [flush] writes immediately (called when leaving the editor and when the app is backgrounded).
 class WorkspaceStore extends ChangeNotifier {
-  WorkspaceStore(this._storage, {VersionHistory? history})
+  /// [preloaded] is the workspace already parsed off the main thread (see [parseInBackground]);
+  /// without it the file is read and parsed here.
+  WorkspaceStore(this._storage, {VersionHistory? history, ParsedWorkspace? preloaded})
     : history = history ?? VersionHistory(MemoryWorkspaceStorage()) {
-    _load();
+    preloaded != null ? _adopt(preloaded) : _load();
+    _replayJournal();
     _retainHistory();
   }
+
+  /// Reads and parses the workspace file on a background isolate, so a large workspace doesn't
+  /// hold up the first frame. Returns null if there's no file or it can't be parsed (the
+  /// constructor then handles it, including setting an unreadable file aside).
+  static Future<ParsedWorkspace?> parseInBackground(String path) => Isolate.run(() {
+    try {
+      final f = File(path);
+      final raw = f.existsSync() ? f.readAsStringSync() : null;
+      return raw == null ? null : ParsedWorkspace.parse(raw);
+    } catch (_) {
+      return null;
+    }
+  });
 
   void _retainHistory() => history.retainOnly({
     for (final n in notes)
@@ -69,29 +87,7 @@ class WorkspaceStore extends ChangeNotifier {
     final raw = _storage.read();
     if (raw == null) return;
     try {
-      final j = jsonDecode(raw) as Map<String, Object?>;
-      List<Map<String, Object?>> list(String k) => ((j[k] as List?) ?? const []).cast<Map<String, Object?>>();
-      notes.addAll(list('notes').map(Note.fromJson));
-      tasks.addAll(list('tasks').map(TaskItem.fromJson));
-      collections.addAll(list('collections').map(Collection.fromJson));
-      activity.addAll(list('activity').map(Activity.fromJson));
-      categories.addAll(list('categories').map(TaskCategory.fromJson));
-      tags.addAll(list('tags').map(Tag.fromJson));
-      syncState = (j['sync'] as Map?)?.cast<String, Object?>() ?? {};
-      customTemplates.addAll(list('templates').map(NoteTemplate.fromJson));
-      savedSearches.addAll(list('searches').map(SavedSearch.fromJson));
-      _defaultCategoriesCreated = j['defaultCategories'] == true;
-      _unknownSections
-        ..clear()
-        ..addAll({
-          for (final e in j.entries)
-            if (!_knownSections.contains(e.key)) e.key: e.value,
-        });
-      rootSort = FolderSort.values.asNameMap()[j['rootSort']] ?? FolderSort.manual;
-      _defaultsCreated = j['defaultCollections'] == true;
-      _purgeExpiredTrash();
-      // Notes from before the block editor are re-saved in the new format.
-      if (list('notes').any((n) => n['blocks'] == null && n['locked'] != true)) _dirty = true;
+      _adopt(ParsedWorkspace.parse(raw));
     } catch (e) {
       // Never overwrite data we couldn't read: set the file aside and start clean.
       logError('Failed to load workspace', e);
@@ -103,8 +99,59 @@ class WorkspaceStore extends ChangeNotifier {
     }
   }
 
-  /// Records a change. Immediate changes notify and save now; others (typing) are batched.
-  void _changed({bool immediate = false}) {
+  void _adopt(ParsedWorkspace p) {
+    notes.addAll(p.notes);
+    tasks.addAll(p.tasks);
+    collections.addAll(p.collections);
+    activity.addAll(p.activity);
+    categories.addAll(p.categories);
+    tags.addAll(p.tags);
+    syncState = p.syncState;
+    customTemplates.addAll(p.templates);
+    savedSearches.addAll(p.searches);
+    _defaultCategoriesCreated = p.defaultCategories;
+    _unknownSections
+      ..clear()
+      ..addAll(p.unknown);
+    rootSort = p.rootSort;
+    _defaultsCreated = p.defaultCollections;
+    _purgeExpiredTrash();
+    if (p.needsResave) _dirty = true;
+  }
+
+  /// Applies edits that were journaled but not yet in the workspace file (the app was killed
+  /// while a note was being edited), then saves them properly.
+  void _replayJournal() {
+    final raw = _storage.readJournal();
+    if (raw == null) return;
+    var recovered = 0;
+    try {
+      final list = ((jsonDecode(raw) as Map)['notes'] as List).cast<Map<String, Object?>>();
+      for (final j in list) {
+        final incoming = Note.fromJson(j);
+        final i = notes.indexWhere((n) => n.id == incoming.id);
+        if (i < 0) {
+          notes.add(incoming);
+        } else if (!incoming.updatedAt.isBefore(notes[i].updatedAt)) {
+          notes[i] = incoming;
+        } else {
+          continue;
+        }
+        recovered++;
+      }
+    } catch (e) {
+      logError('Discarded unreadable edit journal', e);
+    }
+    if (recovered > 0) {
+      _dirty = true;
+      _save();
+    } else {
+      _storage.clearJournal();
+    }
+  }
+
+  /// Records a change. Immediate changes notify and save now.
+  void _changed({bool immediate = true}) {
     _dirty = true;
     _saveTimer?.cancel();
     if (immediate) {
@@ -118,11 +165,67 @@ class WorkspaceStore extends ChangeNotifier {
     }
   }
 
-  void _save() {
+  static const _fullSaveIdle = Duration(seconds: 2);
+  static const _fullSaveMax = Duration(seconds: 15);
+    Timer? _fullSaveTimer;
+    Timer? _journalTimer;
+  Timer? _maxSaveTimer;
+  final _journaled = <String>{};
+
+  /// Typing in a note: within a fraction of a second only that note is written (to the
+  /// journal); the whole workspace is written after a short pause, or at least every
+  /// [_fullSaveMax] while typing continues, and always on [flush].
+  void _edited(Note n) {
+        _dirty = true;
+    _journaled.add(n.id);
+    // Journal at least every [_batchDelay] while typing (throttled, not debounced, so a crash in
+    // the middle of a long burst loses at most a fraction of a second)…
+    _journalTimer ??= Timer(_batchDelay, () {
+      _journalTimer = null;
+      _writeJournal();
+    });
+    // …while other screens refresh once typing pauses.
+    _saveTimer?.cancel();
+    _saveTimer = Timer(_batchDelay, notifyListeners);
+        void fullSave() {
+      if (_saveTimer?.isActive ?? false) {
+        _saveTimer!.cancel();
+        notifyListeners();
+      }
+      _save();
+    }
+
+    _fullSaveTimer?.cancel();
+    _fullSaveTimer = Timer(_fullSaveIdle, fullSave);
+    _maxSaveTimer ??= Timer(_fullSaveMax, fullSave);
+  }
+
+  void _writeJournal() {
+    if (_journaled.isEmpty) return;
+    try {
+      _refreshCiphers(); // locked notes are journaled encrypted, like everywhere else
+      _storage.writeJournal(
+        jsonEncode({
+          'notes': [for (final id in _journaled) ?note(id)?.toJson()],
+        }),
+      );
+    } catch (e) {
+      logError('Failed to write edit journal', e);
+    }
+  }
+
+    void _save() {
+    _fullSaveTimer?.cancel();
+        _journalTimer?.cancel();
+    _journalTimer = null;
+    _maxSaveTimer?.cancel();
+    _maxSaveTimer = null;
     if (!_dirty) return;
     _dirty = false;
     try {
       _storage.write(_encode());
+            _journaled.clear();
+      _storage.clearJournal();
     } catch (e) {
       _dirty = true;
       logError('Failed to save workspace', e);
@@ -478,6 +581,8 @@ class WorkspaceStore extends ChangeNotifier {
 
   void reset() {
     _saveTimer?.cancel();
+    _fullSaveTimer?.cancel();
+    _journaled.clear();
     notes.clear();
     tasks.clear();
     collections.clear();
@@ -656,13 +761,14 @@ class WorkspaceStore extends ChangeNotifier {
 
   // ---------- Notes ----------
 
-  Note createNote({String title = '', String body = '', String? emoji, String? collectionId}) {
+  Note createNote({String title = '', String body = '', List<Block>? blocks, String? emoji, String? collectionId}) {
     final now = DateTime.now();
     final intoArchive = collection(collectionId)?.isArchive ?? false;
     final n = Note(
       id: newId(),
       title: title,
       body: body,
+      blocks: blocks,
       emoji: emoji,
       collectionId: intoArchive ? null : collectionId,
       archived: intoArchive,
@@ -734,7 +840,7 @@ class WorkspaceStore extends ChangeNotifier {
     n.contentChanged();
     n.updatedAt = DateTime.now();
     _log(ActivityKind.noteEdited, n.id, n.displayTitle);
-    _changed();
+    _edited(n);
   }
 
   /// Remembers reading position without counting as an edit.
@@ -751,7 +857,7 @@ class WorkspaceStore extends ChangeNotifier {
     if (clearEmoji) n.emoji = null;
     n.updatedAt = DateTime.now();
     _log(ActivityKind.noteEdited, n.id, n.displayTitle);
-    _changed();
+    _edited(n);
   }
 
   void renameNote(Note n, String title) {
@@ -1656,4 +1762,49 @@ class WorkspaceStore extends ChangeNotifier {
     );
     _changed(immediate: true);
   }
+}
+
+/// The workspace file parsed into model objects. Plain data, so it can be built on a
+/// background isolate and handed over without copying.
+class ParsedWorkspace {
+  ParsedWorkspace._(Map<String, Object?> j) {
+    List<Map<String, Object?>> list(String k) => ((j[k] as List?) ?? const []).cast<Map<String, Object?>>();
+    final rawNotes = list('notes');
+    notes = rawNotes.map(Note.fromJson).toList();
+    tasks = list('tasks').map(TaskItem.fromJson).toList();
+    collections = list('collections').map(Collection.fromJson).toList();
+    activity = list('activity').map(Activity.fromJson).toList();
+    categories = list('categories').map(TaskCategory.fromJson).toList();
+    tags = list('tags').map(Tag.fromJson).toList();
+    syncState = (j['sync'] as Map?)?.cast<String, Object?>() ?? {};
+    templates = list('templates').map(NoteTemplate.fromJson).toList();
+    searches = list('searches').map(SavedSearch.fromJson).toList();
+    defaultCategories = j['defaultCategories'] == true;
+    defaultCollections = j['defaultCollections'] == true;
+    rootSort = FolderSort.values.asNameMap()[j['rootSort']] ?? FolderSort.manual;
+    unknown = {
+      for (final e in j.entries)
+        if (!WorkspaceStore._knownSections.contains(e.key)) e.key: e.value,
+    };
+    // Notes from before the block editor are re-saved in the new format.
+    needsResave = rawNotes.any((n) => n['blocks'] == null && n['locked'] != true);
+  }
+
+  /// Throws if [raw] isn't a readable workspace.
+  factory ParsedWorkspace.parse(String raw) => ParsedWorkspace._(jsonDecode(raw) as Map<String, Object?>);
+
+  late final List<Note> notes;
+  late final List<TaskItem> tasks;
+  late final List<Collection> collections;
+  late final List<Activity> activity;
+  late final List<TaskCategory> categories;
+  late final List<Tag> tags;
+  late final Map<String, Object?> syncState;
+  late final List<NoteTemplate> templates;
+  late final List<SavedSearch> searches;
+  late final bool defaultCategories;
+  late final bool defaultCollections;
+  late final FolderSort rootSort;
+  late final Map<String, Object?> unknown;
+  late final bool needsResave;
 }

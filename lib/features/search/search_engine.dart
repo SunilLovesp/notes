@@ -130,12 +130,14 @@ class SearchOptions {
 }
 
 class NoteHit {
-  NoteHit(this.note, this.snippet, this.score);
+  NoteHit(this.note, this.score, [this._terms = const []]);
   final Note note;
-
-  /// A short excerpt of the body around the first match (empty if only the title matched).
-  final String snippet;
   final int score;
+  final List<String> _terms;
+
+  /// A short excerpt of the body around the first match. Built only when a row is shown, so
+  /// broad searches over thousands of notes stay fast.
+  late final String snippet = SearchEngine._snippet(note.body, _terms);
 }
 
 class SearchResults {
@@ -194,8 +196,10 @@ class SearchEngine {
         final tagNames = store.tagsOf(n).map((t) => t.name.toLowerCase()).toList();
         if (q.tags.any((t) => !tagNames.contains(t))) continue;
         final title = n.title.toLowerCase();
-        final body = n.body.toLowerCase();
-        if (!matchesAll('$title\n$body\n${tagNames.join(' ')}')) continue;
+        final body = n.searchBody;
+        if (!q.terms.every((t) => title.contains(t) || body.contains(t) || tagNames.any((g) => g.contains(t)))) {
+          continue;
+        }
         var score = 0;
         for (final t in q.terms) {
           if (title.startsWith(t)) score += 6;
@@ -204,7 +208,7 @@ class SearchEngine {
           if (tagNames.contains(t)) score += 2;
         }
         if (n.pinned) score += 1;
-        notes.add(NoteHit(n, _snippet(n.body, q.terms), score));
+        notes.add(NoteHit(n, score, q.terms));
       }
       notes.sort(
         (a, b) => b.score != a.score ? b.score.compareTo(a.score) : b.note.updatedAt.compareTo(a.note.updatedAt),

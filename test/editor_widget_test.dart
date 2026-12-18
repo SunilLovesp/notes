@@ -108,6 +108,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(note.blocks.first.type, BlockType.todo);
     expect(note.blocks.first.text.text, '');
+    await tester.pump(const Duration(seconds: 3)); // let the full save run
   });
 
   testWidgets('formatting toolbar bolds and colors the selection; undo reverts', (tester) async {
@@ -133,8 +134,11 @@ void main() {
     await tester.tap(find.bySemanticsLabel('Undo'));
     await tester.pump();
     expect(note.blocks.first.text.styles.every((s) => !s.bold), isTrue);
-    await tester.pump(const Duration(seconds: 1)); // let the batched save run
+    await tester.pump(const Duration(milliseconds: 400)); // the note is journaled quickly…
+    expect(storage.journal, contains('Make this bold'));
+    await tester.pump(const Duration(seconds: 3)); // …and the whole workspace saved after a pause
     expect(storage.data, contains('Make this bold'));
+    expect(storage.journal, isNull);
   });
 
   testWidgets('preview mode renders read-only blocks', (tester) async {

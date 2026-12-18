@@ -54,8 +54,11 @@ final class NativeBridge: NSObject, FlutterPlugin {
     let bridge = NativeBridge()
     instance = bridge
     registrar.addMethodCallDelegate(bridge, channel: channel)
-    PlusStore.shared.channel = channel
+        PlusStore.shared.channel = channel
     PlusStore.shared.listenForUpdates()
+    LinkRouter.shared.channel = channel
+    // Links from widgets, Siri and the Share extension (com.sunillovesp.notes://…).
+    registrar.addSceneDelegate(bridge)
   }
 
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -83,8 +86,9 @@ final class NativeBridge: NSObject, FlutterPlugin {
     case "storeProducts": PlusStore.shared.products(args, result)
     case "storePurchase": PlusStore.shared.purchase(args, result)
     case "storeEntitlements": PlusStore.shared.entitlements(result)
-    case "storeRestore": PlusStore.shared.restore(result)
-    default: result(FlutterMethodNotImplemented)
+        case "storeRestore": PlusStore.shared.restore(result)
+    default:
+      if !handleSystemIntegration(call, result) { result(FlutterMethodNotImplemented) }
     }
   }
 

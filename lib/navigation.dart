@@ -11,7 +11,9 @@ import 'features/search/search_screen.dart';
 import 'features/tasks/task_sheet.dart';
 import 'features/templates/templates_screen.dart';
 import 'models/models.dart';
+import 'features/shell/app_shell.dart';
 import 'security/note_lock.dart';
+import 'services/system_integration.dart';
 import 'state/workspace_store.dart';
 import 'theme/app_colors.dart';
 import 'theme/app_theme.dart';
@@ -270,5 +272,41 @@ class _FolderPickerState extends State<_FolderPicker> {
         ),
       ],
     );
+  }
+}
+
+/// Opens a link from a Home Screen widget, Siri or Shortcuts.
+Future<void> openAppLink(AppLink link) async {
+  final ctx = rootNavigatorKey.currentContext;
+  if (ctx == null) return;
+  final store = ctx.read<WorkspaceStore>();
+  void showTab(AppTab tab) {
+    popToShell(ctx);
+    activeTabController?.index = tab.index;
+  }
+
+  switch (link.kind) {
+    case AppLinkKind.newNote:
+      await createAndOpenNote(ctx);
+    case AppLinkKind.newTask:
+      showTab(AppTab.tasks);
+      await createTask(ctx);
+    case AppLinkKind.note:
+      final n = store.note(link.argument!);
+      if (n == null || n.isTrashed) {
+        showAppSnackBar(ctx, 'That note isn\'t available any more');
+      } else {
+        await openNote(ctx, n);
+      }
+    case AppLinkKind.task:
+      final t = store.task(link.argument!);
+      showTab(AppTab.tasks);
+      if (t != null) await openTask(ctx, t);
+    case AppLinkKind.search:
+      await openSearch(ctx, query: link.argument ?? '');
+    case AppLinkKind.tasks:
+      showTab(AppTab.tasks);
+    case AppLinkKind.notes:
+      showTab(AppTab.notes);
   }
 }

@@ -12,6 +12,7 @@ import 'app.dart';
 import 'navigation.dart';
 import 'services/attachments.dart';
 import 'services/reminders.dart';
+import 'services/system_integration.dart';
 import 'app_providers.dart';
 import 'premium/plus.dart';
 import 'security/secure_store.dart';
@@ -30,20 +31,24 @@ Future<void> main() async {
   final supportDir = (await getApplicationSupportDirectory()).path;
   await Attachments.init(supportDir);
 
-  final storage = FileWorkspaceStorage(supportDir);
+  // Writing a file by renaming a temp file over it resets its data protection; re-apply it.
+  void protect(String path) => NativeBridge.protectFile(path);
+  final storage = FileWorkspaceStorage(supportDir, afterWrite: protect);
   // Earlier versions kept the workspace in shared_preferences; move it into the file once.
   const legacyKey = 'workspace.v1';
   final legacy = prefs.getString(legacyKey);
-  if (legacy != null && storage.read() == null) {
+  if (legacy != null && !File('$supportDir/workspace.json').existsSync()) {
     storage.write(legacy);
   }
   if (legacy != null) await prefs.remove(legacyKey);
+  // Parsing a large workspace happens off the main thread.
+  final parsed = await WorkspaceStore.parseInBackground('$supportDir/workspace.json');
 
   await Backups.init(supportDir);
   final secure = KeychainStore();
   final settings = SettingsStore(prefs, secure: secure);
-  final history = VersionHistory(FileWorkspaceStorage(supportDir, name: 'versions.json'));
-  final workspace = WorkspaceStore(storage, history: history)..ensureDefaultCollections();
+  final history = VersionHistory(FileWorkspaceStorage(supportDir, name: 'versions.json', afterWrite: protect));
+  final workspace = WorkspaceStore(storage, history: history, preloaded: parsed)..ensureDefaultCollections();
   if (workspace.notes.isNotEmpty || workspace.tasks.isNotEmpty) workspace.ensureDefaultCategories();
 
   // Reminders as local notifications. Tapping one opens its task or note (after launch if
@@ -88,9 +93,27 @@ Future<void> main() async {
   final sync = SyncEngine(store: workspace, transport: CloudKitTransport());
   if (settings.iCloudSync) sync.setEnabled(true);
 
+  // Widgets, the Share extension and Siri share data through the App Group container.
+  final groupPath = await NativeBridge.appGroupPath();
+  final integration = groupPath == null
+      ? null
+      : SystemIntegration(
+          store: workspace,
+          containerPath: groupPath,
+          isAppLocked: () => settings.appLockEnabled,
+          hideContent: () => !settings.widgetContent,
+        );
+
   runApp(
     MultiProvider(
-      providers: appProviders(settings: settings, workspace: workspace, sync: sync, secure: secure, plus: plus),
+      providers: appProviders(
+        settings: settings,
+        workspace: workspace,
+        sync: sync,
+        secure: secure,
+        plus: plus,
+        integration: integration,
+      ),
       child: const NotesApp(),
     ),
   );

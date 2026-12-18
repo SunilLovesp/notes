@@ -250,6 +250,7 @@ void main() {
           'Editor',
           'Sorting & Layout',
           'Notifications',
+          'Widgets & Siri',
           'Face ID & Locked Notes',
           'Privacy',
           'iCloud Sync',

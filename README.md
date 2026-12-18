@@ -177,6 +177,42 @@ Purchases use **StoreKit 2** (`PlusStore` in `AppDelegate.swift`; `PlusStore` in
   testing*. For a release build on your own device, build with
   `flutter run --release --dart-define=NOTES_PLUS_DEV_UNLOCK=true`. Never ship that flag.
 
+### iPhone integration (`ios/NotesWidgets`, `ios/NotesShare`, `ios/Runner/SystemIntegration.swift`)
+
+- **Widgets** (WidgetKit, iOS 17+): *Quick Note* (Home Screen small/medium, Lock Screen circular and
+  rectangular), *Recent Notes* (medium, large, Lock Screen rectangular) and *Today's Tasks* (all sizes
+  including Lock Screen inline/circular/rectangular) with tick-off checkboxes that work right on the widget.
+- **Share Sheet** extension: saves text, links, photos, videos, PDFs and other files as a new note.
+- **Siri & Shortcuts** (App Intents, iOS 17+): New Note, Add Task, Search Notes, Show Today's Tasks, Open
+  Note — with Siri phrases, and all available in the Shortcuts app.
+- **Native pickers:** the system photo picker (runs out of process — no Photos permission needed, and none is
+  requested) and the system document picker; camera and microphone ask only when first used.
+
+How it fits together: the app, widgets and Share extension share the App Group
+`group.com.sunillovesp.notes`. The app publishes `widgets/snapshot.json` (only what widgets/Siri may show:
+never locked notes; nothing at all with App Lock on or *Settings › Widgets & Siri › Show content in widgets*
+off) and reloads widgets when it changes. Extensions and intents never touch the workspace: they queue items
+in `inbox/`, which the app imports at launch, on resume, or straight away if it's running. Links
+(`com.sunillovesp.notes://note/<id>`, `new-note`, `new-task`, `task/<id>`, `search?q=`, `tasks`) open the
+right screen. App Groups work with the free personal team (checked); the two extensions use their own App
+IDs (`…notes.widgets`, `…notes.share`).
+
+### Performance and reliability
+
+- **Launch:** the workspace file is parsed on a background isolate before the first frame.
+- **Saving while typing:** only the open note is written (to a small journal) a few times a second; the full
+  workspace is written after a 2-second pause, at least every 15 seconds, and whenever you leave the note or
+  the app. If the app is killed mid-edit, the journal is replayed at the next launch.
+- **Search:** lower-cased text is cached per note and snippets are built only for rows on screen — a search
+  over 5,000 notes takes a few milliseconds.
+- **Large attachments:** imports, backups, exports and shared files stream from disk (never loaded whole
+  into memory); images are decoded at display size.
+- **Data protection:** files written by renaming a temp file over the original get their protection class
+  re-applied after every write.
+- `test/performance_test.dart` covers 5,000-note search, journaling and crash recovery, background parsing,
+  and a 24 MB attachment through backup and restore. The app was run on iPhone SE (3rd gen) / iOS 17.5,
+  iPhone 16 / iOS 18.0, iPhone 17 Pro Max / iOS 26.2 and iPhone 18 Pro / iOS 27.3 simulators.
+
 ### Future AI (`lib/intelligence/`) — not in version one
 
 Version one has **no AI features and no AI buttons or placeholders**. The architecture leaves room for
