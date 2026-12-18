@@ -46,8 +46,19 @@ enum BlockType {
   ]),
   date('Date', 'Insert a date or time', CupertinoIcons.calendar, BlockGroup.advanced, ['time', 'today', 'when']),
   image('Image', 'Photo library, camera or files', CupertinoIcons.photo, BlockGroup.media, ['picture', 'photo']),
-  file('File', 'Attach any file', CupertinoIcons.paperclip, BlockGroup.media, ['attachment', 'pdf', 'document']),
-  audio('Audio', 'Attach an audio clip', CupertinoIcons.waveform, BlockGroup.media, ['sound', 'music', 'voice']);
+  file('File', 'Scan a document or attach a PDF or file', CupertinoIcons.paperclip, BlockGroup.media, [
+    'attachment',
+    'pdf',
+    'document',
+    'scan',
+  ]),
+  audio('Audio', 'Record or attach audio', CupertinoIcons.waveform, BlockGroup.media, [
+    'sound',
+    'music',
+    'voice',
+    'record',
+    'memo',
+  ]);
 
   const BlockType(this.label, this.description, this.icon, this.group, this.keywords);
 

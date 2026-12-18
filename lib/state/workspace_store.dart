@@ -40,7 +40,11 @@ class WorkspaceStore extends ChangeNotifier {
 
   /// Set once the default collections were offered, so deleted ones aren't recreated.
   bool _defaultsCreated = false;
-  List<NoteTemplate> get templates => builtInTemplates;
+  final List<Tag> tags = [];
+  final List<NoteTemplate> customTemplates = [];
+
+  /// Built-in templates followed by the user's own.
+  List<NoteTemplate> get templates => [...builtInTemplates, ...customTemplates];
 
   // ---------- Persistence ----------
 
@@ -55,6 +59,8 @@ class WorkspaceStore extends ChangeNotifier {
       collections.addAll(list('collections').map(Collection.fromJson));
       activity.addAll(list('activity').map(Activity.fromJson));
       categories.addAll(list('categories').map(TaskCategory.fromJson));
+      tags.addAll(list('tags').map(Tag.fromJson));
+      customTemplates.addAll(list('templates').map(NoteTemplate.fromJson));
       _defaultCategoriesCreated = j['defaultCategories'] == true;
       rootSort = FolderSort.values.asNameMap()[j['rootSort']] ?? FolderSort.manual;
       _defaultsCreated = j['defaultCollections'] == true;
@@ -104,6 +110,8 @@ class WorkspaceStore extends ChangeNotifier {
     'collections': collections.map((e) => e.toJson()).toList(),
     'activity': activity.map((e) => e.toJson()).toList(),
     'categories': categories.map((e) => e.toJson()).toList(),
+    'tags': tags.map((e) => e.toJson()).toList(),
+    'templates': customTemplates.map((e) => e.toJson()).toList(),
     'defaultCategories': _defaultCategoriesCreated,
     'rootSort': rootSort.name,
     'defaultCollections': _defaultsCreated,
@@ -137,6 +145,8 @@ class WorkspaceStore extends ChangeNotifier {
     _defaultsCreated = false;
     categories.clear();
     _defaultCategoriesCreated = false;
+    tags.clear();
+    customTemplates.clear();
     _dirty = true;
     _save();
     notifyListeners();
@@ -320,8 +330,58 @@ class WorkspaceStore extends ChangeNotifier {
     return n;
   }
 
-  Note createFromTemplate(NoteTemplate t, {String? collectionId}) =>
-      createNote(title: t.name, body: t.body, emoji: t.emoji, collectionId: collectionId);
+  /// Creates a note from a template: blocks are copied, `{{date}}` in the title becomes today's
+  /// date and empty date blocks get today's date.
+  Note createFromTemplate(NoteTemplate t, {String? collectionId}) {
+    final now = DateTime.now();
+    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final date = '${days[now.weekday - 1]}, ${months[now.month - 1]} ${now.day}';
+    final n = createNote(
+      title: (t.title.isEmpty ? t.name : t.title).replaceAll('{{date}}', date),
+      emoji: t.emoji,
+      collectionId: collectionId,
+    );
+    n.replaceContent([
+      for (final b in t.blocks) b.copy(newIdentity: true)..date = b.type == BlockType.date ? (b.date ?? now) : b.date,
+    ]);
+    _changed(immediate: true);
+    return n;
+  }
+
+  /// Saves a note's content as a reusable template.
+  NoteTemplate saveAsTemplate(Note n, {required String name, required String emoji, String description = ''}) {
+    final t = NoteTemplate(
+      name: name.trim(),
+      emoji: emoji,
+      description: description.trim(),
+      title: n.title,
+      blocks: [for (final b in n.blocks) b.copy(newIdentity: true)],
+    );
+    customTemplates.add(t);
+    _changed(immediate: true);
+    return t;
+  }
+
+  void updateTemplate(NoteTemplate t, {String? name, String? emoji, String? description}) {
+    if (t.builtIn) return;
+    if (name != null && name.trim().isNotEmpty) t.name = name.trim();
+    if (emoji != null) t.emoji = emoji;
+    if (description != null) t.description = description.trim();
+    _changed(immediate: true);
+  }
+
+  /// Deletes a custom template; returns an undo function.
+  VoidCallback deleteTemplate(NoteTemplate t) {
+    final i = customTemplates.indexOf(t);
+    if (i < 0) return () {};
+    customTemplates.removeAt(i);
+    _changed(immediate: true);
+    return () {
+      customTemplates.insert(i.clamp(0, customTemplates.length), t);
+      _changed(immediate: true);
+    };
+  }
 
   /// Call after the editor mutates `n.blocks`. Saves are batched while typing.
   void noteContentChanged(Note n) {
@@ -441,6 +501,7 @@ class WorkspaceStore extends ChangeNotifier {
           emoji: n.emoji,
           collectionId: n.collectionId,
           favorite: n.favorite,
+          tagIds: List.of(n.tagIds),
           createdAt: now,
           updatedAt: now,
         ),
@@ -456,6 +517,7 @@ class WorkspaceStore extends ChangeNotifier {
   void setArchived(Iterable<Note> ns, bool archived) {
     for (final n in ns) {
       n.archived = archived;
+      _syncNote(n);
     }
     _changed(immediate: true);
   }
@@ -465,6 +527,7 @@ class WorkspaceStore extends ChangeNotifier {
     final now = DateTime.now();
     for (final n in ns) {
       n.deletedAt = now;
+      _syncNote(n);
     }
     _changed(immediate: true);
   }
@@ -472,12 +535,16 @@ class WorkspaceStore extends ChangeNotifier {
   void restoreNotes(Iterable<Note> ns) {
     for (final n in ns) {
       n.deletedAt = null;
+      _syncNote(n);
     }
     _changed(immediate: true);
   }
 
   void deleteNotesPermanently(Iterable<Note> ns) {
     final ids = ns.map((n) => n.id).toSet();
+    for (final id in ids) {
+      reminders.sync('note:$id', null);
+    }
     notes.removeWhere((n) => ids.contains(n.id));
     for (final t in tasks) {
       t.noteIds.removeWhere(ids.contains);
@@ -519,6 +586,7 @@ class WorkspaceStore extends ChangeNotifier {
     String? categoryId,
     List<Subtask>? subtasks,
     List<String>? noteIds,
+    RepeatRule repeat = RepeatRule.none,
   }) {
     final t = TaskItem(
       id: newId(),
@@ -531,27 +599,223 @@ class WorkspaceStore extends ChangeNotifier {
       categoryId: categoryId,
       subtasks: subtasks,
       noteIds: noteIds,
+      repeat: repeat,
       createdAt: DateTime.now(),
     );
     tasks.add(t);
     _log(ActivityKind.taskCreated, t.id, t.title);
     _changed(immediate: true);
-    reminders.sync(t);
+    _syncTask(t);
     return t;
   }
 
   /// Call after editing a task's fields.
   void updateTask(TaskItem t) {
     _changed(immediate: true);
-    reminders.sync(t);
+    _syncTask(t);
   }
 
-  void toggleTask(TaskItem t) {
+  /// Completes or reopens a task. Completing a repeating task instead moves it to its next
+  /// occurrence (the completion is still logged) and returns the new due/reminder date.
+  DateTime? toggleTask(TaskItem t) {
+    if (!t.done && t.repeat != RepeatRule.none && (t.due != null || t.reminder != null)) {
+      _log(ActivityKind.taskCompleted, t.id, t.title);
+      final base = t.due ?? t.reminder!;
+      var next = t.repeat.next(base);
+      // Skip occurrences already in the past so the task lands in the future.
+      final today = _day(DateTime.now());
+      while (_day(next).isBefore(today)) {
+        next = t.repeat.next(next);
+      }
+      final shift = next.difference(base);
+      if (t.due != null) t.due = _day(t.due!.add(shift));
+      if (t.reminder != null) t.reminder = t.reminder!.add(shift);
+      for (final st in t.subtasks) {
+        st.done = false;
+      }
+      _changed(immediate: true);
+      _syncTask(t);
+      return t.due ?? t.reminder;
+    }
     t.done = !t.done;
     t.completedAt = t.done ? DateTime.now() : null;
     if (t.done) _log(ActivityKind.taskCompleted, t.id, t.title);
     _changed(immediate: true);
-    reminders.sync(t);
+    _syncTask(t);
+    return null;
+  }
+
+  // ---------- Reminders ----------
+
+  static String _priorityLine(TaskItem t) =>
+      t.priority.index >= TaskPriority.high.index ? ' · ${t.priority.label} priority' : '';
+
+  Reminder? _taskReminder(TaskItem t) {
+    if (t.done || t.reminder == null) return null;
+    final due = t.due == null
+        ? 'Task'
+        : _day(t.due!) == _day(DateTime.now())
+        ? 'Due today'
+        : 'Due ${t.due!.month}/${t.due!.day}';
+    return Reminder(
+      key: 'task:${t.id}',
+      title: t.title,
+      body: '$due${_priorityLine(t)}',
+      when: t.reminder!,
+      isTask: true,
+    );
+  }
+
+  Reminder? _noteReminder(Note n) {
+    if (!n.isActive || n.reminder == null) return null;
+    return Reminder(
+      key: 'note:${n.id}',
+      title: '${n.emoji ?? '📝'} ${n.displayTitle}',
+      body: n.preview.isEmpty ? 'Note reminder' : n.preview,
+      when: n.reminder!,
+      repeat: n.reminderRepeat,
+      isTask: false,
+    );
+  }
+
+  void _syncTask(TaskItem t) => reminders.sync('task:${t.id}', _taskReminder(t));
+  void _syncNote(Note n) => reminders.sync('note:${n.id}', _noteReminder(n));
+
+  /// Every reminder that should currently be scheduled.
+  List<Reminder> get allReminders => [
+    ...tasks.map(_taskReminder).whereType<Reminder>(),
+    ...notes.map(_noteReminder).whereType<Reminder>(),
+  ];
+
+  /// Re-schedules everything (at launch and after notification settings change).
+  Future<void> resyncReminders() => reminders.syncAll(allReminders);
+
+  /// Sets or clears a note's reminder.
+  void setNoteReminder(Note n, DateTime? when, {RepeatRule repeat = RepeatRule.none}) {
+    n.reminder = when;
+    n.reminderRepeat = when == null ? RepeatRule.none : repeat;
+    _changed(immediate: true);
+    _syncNote(n);
+  }
+
+  /// Notes with a reminder still to come, soonest first.
+  List<Note> get notesWithReminders {
+    final list = notes.where((n) => _noteReminder(n)?.nextFire != null).toList();
+    list.sort((a, b) => _noteReminder(a)!.nextFire!.compareTo(_noteReminder(b)!.nextFire!));
+    return list;
+  }
+
+  /// "Mark as Done" chosen on a notification.
+  void completeFromNotification(String key) {
+    if (!key.startsWith('task:')) return;
+    final t = task(key.substring(5));
+    if (t != null && !t.done) toggleTask(t);
+  }
+
+  // ---------- Tags ----------
+
+  Tag? tag(String? id) => id == null ? null : tags.where((t) => t.id == id).firstOrNull;
+  Tag? tagNamed(String name) {
+    final n = name.trim().toLowerCase();
+    return tags.where((t) => t.name.toLowerCase() == n).firstOrNull;
+  }
+
+  /// Tags on a note (skipping any that were deleted).
+  List<Tag> tagsOf(Note n) => n.tagIds.map(tag).whereType<Tag>().toList();
+
+  int tagUsage(Tag t) => notes.where((n) => !n.isTrashed && n.tagIds.contains(t.id)).length;
+
+  /// Returns the existing tag with this name (ignoring case) or creates one.
+  Tag createTag(String name, {int? colorIndex}) {
+    final clean = name.trim().replaceAll(RegExp(r'^#+'), '');
+    final existing = tagNamed(clean);
+    if (existing != null) return existing;
+    final t = Tag(name: clean, colorIndex: colorIndex ?? (tags.length * 3 + 4) % 9);
+    tags.add(t);
+    _changed(immediate: true);
+    return t;
+  }
+
+  void setNoteTags(Note n, List<String> tagIds) {
+    n.tagIds
+      ..clear()
+      ..addAll(tagIds.toSet());
+    _changed(immediate: true);
+  }
+
+  void toggleNoteTag(Note n, Tag t) {
+    n.tagIds.contains(t.id) ? n.tagIds.remove(t.id) : n.tagIds.add(t.id);
+    _changed(immediate: true);
+  }
+
+  /// Renames a tag. If another tag already has that name, returns it (the caller can offer to
+  /// merge) and leaves both unchanged.
+  Tag? renameTag(Tag t, String name) {
+    final clean = name.trim().replaceAll(RegExp(r'^#+'), '');
+    if (clean.isEmpty) return null;
+    final other = tagNamed(clean);
+    if (other != null && other.id != t.id) return other;
+    t.name = clean;
+    _changed(immediate: true);
+    return null;
+  }
+
+  void setTagColor(Tag t, int colorIndex) {
+    t.colorIndex = colorIndex;
+    _changed(immediate: true);
+  }
+
+  /// Merges [sources] into [target]: notes get [target] instead, and the sources are removed.
+  /// Returns an undo function.
+  VoidCallback mergeTags(List<Tag> sources, Tag target) {
+    final from = sources.where((s) => s.id != target.id).toList();
+    final ids = from.map((t) => t.id).toSet();
+    final before = {for (final n in notes.where((n) => n.tagIds.any(ids.contains))) n: List.of(n.tagIds)};
+    final positions = {for (final t in from) t: tags.indexOf(t)};
+    for (final n in before.keys) {
+      n.tagIds.removeWhere(ids.contains);
+      if (!n.tagIds.contains(target.id)) n.tagIds.add(target.id);
+    }
+    tags.removeWhere((t) => ids.contains(t.id));
+    _changed(immediate: true);
+    return () {
+      for (final e in positions.entries) {
+        tags.insert(e.value.clamp(0, tags.length), e.key);
+      }
+      for (final e in before.entries) {
+        e.key.setTagIdsFrom(e.value);
+      }
+      _changed(immediate: true);
+    };
+  }
+
+  /// Deletes a tag from every note; returns an undo function.
+  VoidCallback deleteTag(Tag t) {
+    final i = tags.indexOf(t);
+    final tagged = notes.where((n) => n.tagIds.contains(t.id)).toList();
+    tags.remove(t);
+    for (final n in tagged) {
+      n.tagIds.remove(t.id);
+    }
+    _changed(immediate: true);
+    return () {
+      tags.insert(i.clamp(0, tags.length), t);
+      for (final n in tagged) {
+        if (!n.tagIds.contains(t.id)) n.tagIds.add(t.id);
+      }
+      _changed(immediate: true);
+    };
+  }
+
+  /// Groups of tags whose names differ only by case, spacing or punctuation (e.g. "Work",
+  /// "work", "work-") — candidates for merging.
+  List<List<Tag>> get duplicateTagGroups {
+    String norm(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final groups = <String, List<Tag>>{};
+    for (final t in tags) {
+      groups.putIfAbsent(norm(t.name), () => []).add(t);
+    }
+    return groups.values.where((g) => g.length > 1).toList();
   }
 
   void toggleSubtask(TaskItem t, Subtask s) {
@@ -566,14 +830,14 @@ class WorkspaceStore extends ChangeNotifier {
     final removedActivity = activity.where((a) => a.refId == t.id).toList();
     tasks.removeAt(index);
     activity.removeWhere((a) => a.refId == t.id);
-    reminders.cancel(t.id);
+    reminders.sync('task:${t.id}', null);
     _changed(immediate: true);
     return () {
       if (tasks.contains(t)) return;
       tasks.insert(index.clamp(0, tasks.length), t);
       activity.addAll(removedActivity);
       _changed(immediate: true);
-      reminders.sync(t);
+      _syncTask(t);
     };
   }
 

@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/haptics.dart';
 import '../models/models.dart';
+import '../services/reminders.dart';
 import '../theme/app_colors.dart';
 
 enum AccountKind { none, apple, guest }
@@ -29,6 +30,17 @@ class SettingsStore extends ChangeNotifier {
   List<DashboardSection> dashboardOrder = List.of(DashboardSection.values);
   Set<DashboardSection> hiddenSections = {};
   NoteSort noteSort = NoteSort.modified;
+
+  // Notification preferences. Snooze length and sound are stored under keys the background
+  // notification handler also reads.
+  bool notificationsEnabled = true;
+  bool notificationSound = true;
+  int snoozeMinutes = 10;
+  int defaultReminderHour = 9;
+  int defaultReminderMinute = 0;
+
+  /// Recent global searches, newest first.
+  List<String> recentSearches = [];
   NoteLayout noteLayout = NoteLayout.list;
 
   List<DashboardSection> get visibleSections => dashboardOrder.where((s) => !hiddenSections.contains(s)).toList();
@@ -54,6 +66,12 @@ class SettingsStore extends ChangeNotifier {
     Haptics.enabled = haptics;
 
     noteSort = NoteSort.values.asNameMap()[p.getString('noteSort')] ?? NoteSort.modified;
+    notificationsEnabled = p.getBool('notifEnabled') ?? true;
+    notificationSound = p.getBool(prefSound) ?? true;
+    snoozeMinutes = p.getInt(prefSnoozeMinutes) ?? 10;
+    defaultReminderHour = p.getInt('notifHour') ?? 9;
+    defaultReminderMinute = p.getInt('notifMinute') ?? 0;
+    recentSearches = p.getStringList('recentSearches') ?? [];
     noteLayout = NoteLayout.values.asNameMap()[p.getString('noteLayout')] ?? NoteLayout.list;
 
     final order = p.getStringList('dashboardOrder');
@@ -80,6 +98,42 @@ class SettingsStore extends ChangeNotifier {
   void setAccent(AccentColor a) {
     accent = a;
     _prefs.setString('accent', a.name);
+    notifyListeners();
+  }
+
+  NotificationPrefs get notificationPrefs =>
+      NotificationPrefs(enabled: notificationsEnabled, sound: notificationSound, snoozeMinutes: snoozeMinutes);
+
+  void setNotificationPrefs({bool? enabled, bool? sound, int? snooze, int? hour, int? minute}) {
+    if (enabled != null) _prefs.setBool('notifEnabled', notificationsEnabled = enabled);
+    if (sound != null) _prefs.setBool(prefSound, notificationSound = sound);
+    if (snooze != null) _prefs.setInt(prefSnoozeMinutes, snoozeMinutes = snooze);
+    if (hour != null) _prefs.setInt('notifHour', defaultReminderHour = hour);
+    if (minute != null) _prefs.setInt('notifMinute', defaultReminderMinute = minute);
+    notifyListeners();
+  }
+
+  /// The default reminder time on [day].
+  DateTime reminderOn(DateTime day) =>
+      DateTime(day.year, day.month, day.day, defaultReminderHour, defaultReminderMinute);
+
+  void addRecentSearch(String q) {
+    final t = q.trim();
+    if (t.isEmpty) return;
+    recentSearches = [t, ...recentSearches.where((x) => x.toLowerCase() != t.toLowerCase())].take(10).toList();
+    _prefs.setStringList('recentSearches', recentSearches);
+    notifyListeners();
+  }
+
+  void removeRecentSearch(String q) {
+    recentSearches = recentSearches.where((x) => x != q).toList();
+    _prefs.setStringList('recentSearches', recentSearches);
+    notifyListeners();
+  }
+
+  void clearRecentSearches() {
+    recentSearches = [];
+    _prefs.remove('recentSearches');
     notifyListeners();
   }
 

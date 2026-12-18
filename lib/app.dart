@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import 'features/onboarding/onboarding_flow.dart';
 import 'features/shell/app_shell.dart';
+import 'main.dart' show applyPendingNotificationActions;
 import 'navigation.dart';
 import 'state/settings_store.dart';
 import 'state/workspace_store.dart';
@@ -30,6 +31,8 @@ class _NotesAppState extends State<NotesApp> {
       onHide: store.flush,
       onPause: store.flush,
       onDetach: store.flush,
+      // Apply notification actions chosen while the app was in the background.
+      onResume: () => applyPendingNotificationActions(store),
     );
   }
 

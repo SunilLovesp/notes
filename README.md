@@ -47,6 +47,28 @@ and audio are copied into `Application Support/attachments`; unreferenced files 
 
 Typing shortcuts: `# `, `## `, `### `, `- `, `1. `, `[] `, `> ` and ```` ``` ```` at the start of a line.
 
+### Search, tags, templates, attachments, reminders
+
+- **Search** (`lib/features/search/`): offline search across note titles and contents, folders, tags,
+  task titles and templates. Operators: `tag:work`, `#work`, `folder:projects` (includes sub-folders),
+  `type:task|note|folder|tag|template`, `is:pinned|favorite|open|done`, quoted values. Filters for
+  type, date (today / 7 / 30 days), pinned and favorites; suggestions while typing; recent searches;
+  matches highlighted in titles and snippets.
+- **Tags** (`lib/features/tags/`): multiple coloured tags per note, filter in Notes › View options,
+  management screen (rename, colour, delete with Undo, multi-select merge). Renaming onto an existing
+  name offers a merge; near-duplicates ("Work", "work") are detected and can be merged in one tap.
+- **Templates** (`lib/state/templates.dart`, `lib/features/templates/`): gallery of 10 built-ins with
+  previews, plus "Save as template" from any note. `{{date}}` in a template title becomes today's date.
+- **Attachments**: photo library and camera (image_picker), document scanning (VisionKit → PDF),
+  files/PDFs (system document picker), audio recording (AVAudioRecorder). Quick Look previews and
+  thumbnails, rename, share (system share sheet), remove. Native code lives in
+  `ios/Runner/AppDelegate.swift` (`NativeBridge`, channel `notes/native`).
+- **Reminders** (`lib/services/reminders.dart`): note and task reminders as local notifications,
+  repeating (daily, weekdays, weekly, monthly, yearly), Snooze and Mark as Done actions (handled in a
+  background isolate when the app is closed; "done" is queued and applied on next launch/resume), and
+  preferences in Settings (on/off, sound, default time, snooze length, test notification).
+  Repeating tasks move to their next date when completed.
+
 ### Tasks (`lib/features/tasks/`)
 
 - Views: Today, Upcoming (grouped by day), Overdue (with "Move all to today"), Completed (grouped by

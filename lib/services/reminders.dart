@@ -1,110 +1,286 @@
-import 'package:flutter/foundation.dart';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui';
+
+import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest_all.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../models/models.dart';
 
-/// Schedules system notifications for task reminders.
-abstract class ReminderScheduler {
-  /// Asks for notification permission. Returns whether reminders can be delivered.
-  Future<bool> requestPermission();
+/// One reminder to deliver: a task's or a note's.
+class Reminder {
+  const Reminder({
+    required this.key,
+    required this.title,
+    required this.body,
+    required this.when,
+    this.repeat = RepeatRule.none,
+    required this.isTask,
+  });
 
-  /// Makes the scheduled notification match the task: scheduled when it has a future reminder
-  /// and isn't done, cancelled otherwise.
-  Future<void> sync(TaskItem task);
+  /// `task:ID` or `note:ID`.
+  final String key;
+  final String title;
+  final String body;
+  final DateTime when;
+  final RepeatRule repeat;
+  final bool isTask;
 
-  Future<void> cancel(String taskId);
-
-  /// Re-syncs every task (at startup), dropping notifications for tasks that no longer exist.
-  Future<void> syncAll(List<TaskItem> tasks);
+  /// The first delivery time that is still in the future (repeating reminders roll forward).
+  DateTime? get nextFire {
+    final now = DateTime.now();
+    if (when.isAfter(now)) return when;
+    if (repeat == RepeatRule.none) return null;
+    var t = when;
+    for (var i = 0; i < 5000 && !t.isAfter(now); i++) {
+      t = repeat.next(t);
+    }
+    return t.isAfter(now) ? t : null;
+  }
 }
 
-/// Used in tests and on platforms without notifications.
+/// User preferences that shape notifications.
+class NotificationPrefs {
+  const NotificationPrefs({this.enabled = true, this.sound = true, this.snoozeMinutes = 10});
+  final bool enabled;
+  final bool sound;
+  final int snoozeMinutes;
+}
+
+/// Schedules system notifications for reminders.
+abstract class ReminderScheduler {
+  Future<bool> requestPermission();
+
+  /// Whether the user has allowed notifications (null if unknown).
+  Future<bool?> permissionGranted();
+
+  /// Schedules [r] (replacing any earlier version), or cancels it when [r] is null.
+  Future<void> sync(String key, Reminder? r);
+
+  /// Replaces every scheduled reminder with [all].
+  Future<void> syncAll(List<Reminder> all);
+
+  Future<void> showTest();
+}
+
+/// Used in tests and where notifications aren't available.
 class NoopReminderScheduler implements ReminderScheduler {
-  final scheduled = <String>{};
+  final scheduled = <String, Reminder>{};
 
   @override
   Future<bool> requestPermission() async => true;
 
   @override
-  Future<void> sync(TaskItem t) async {
-    if (_shouldSchedule(t)) {
-      scheduled.add(t.id);
+  Future<bool?> permissionGranted() async => true;
+
+  @override
+  Future<void> sync(String key, Reminder? r) async {
+    if (r != null && r.nextFire != null) {
+      scheduled[key] = r;
     } else {
-      scheduled.remove(t.id);
+      scheduled.remove(key);
     }
   }
 
   @override
-  Future<void> cancel(String taskId) async => scheduled.remove(taskId);
-
-  @override
-  Future<void> syncAll(List<TaskItem> tasks) async {
+  Future<void> syncAll(List<Reminder> all) async {
     scheduled.clear();
-    for (final t in tasks) {
-      await sync(t);
+    for (final r in all) {
+      await sync(r.key, r);
     }
   }
+
+  @override
+  Future<void> showTest() async {}
 }
 
-bool _shouldSchedule(TaskItem t) => !t.done && t.reminder != null && t.reminder!.isAfter(DateTime.now());
-
-/// Stable 31-bit notification id for a task id (FNV-1a).
-int notificationIdFor(String taskId) {
+/// Stable 31-bit notification id for a reminder key (FNV-1a). [slot] separates the five
+/// notifications used for "weekdays" repeats.
+int notificationIdFor(String key, [int slot = 0]) {
   var h = 0x811c9dc5;
-  for (final c in taskId.codeUnits) {
+  for (final c in '$key#$slot'.codeUnits) {
     h ^= c;
     h = (h * 0x01000193) & 0xFFFFFFFF;
   }
   return h & 0x7FFFFFFF;
 }
 
+const _taskCategory = 'task';
+const _noteCategory = 'note';
+const actionDone = 'done';
+const actionSnooze = 'snooze';
+const prefSnoozeMinutes = 'notifSnoozeMinutes';
+const prefSound = 'notifSound';
+
+final _plugin = FlutterLocalNotificationsPlugin();
+
+InitializationSettings _settings() {
+  final darwin = DarwinInitializationSettings(
+    // Permission is requested when the user first sets a reminder, not at launch.
+    requestAlertPermission: false,
+    requestBadgePermission: false,
+    requestSoundPermission: false,
+    notificationCategories: [
+      DarwinNotificationCategory(
+        _taskCategory,
+        actions: [
+          DarwinNotificationAction.plain(actionDone, 'Mark as Done'),
+          DarwinNotificationAction.plain(actionSnooze, 'Snooze'),
+        ],
+      ),
+      DarwinNotificationCategory(_noteCategory, actions: [DarwinNotificationAction.plain(actionSnooze, 'Snooze')]),
+    ],
+  );
+  return InitializationSettings(
+    iOS: darwin,
+    macOS: darwin,
+    android: const AndroidInitializationSettings('@mipmap/ic_launcher'),
+  );
+}
+
+Future<void> _initTimeZone() async {
+  tzdata.initializeTimeZones();
+  try {
+    final zone = await FlutterTimezone.getLocalTimezone();
+    tz.setLocalLocation(tz.getLocation(zone.identifier));
+  } catch (e) {
+    debugPrint('Could not resolve local time zone, using UTC: $e');
+  }
+}
+
+NotificationDetails _details({required bool isTask, required bool sound}) => NotificationDetails(
+  iOS: DarwinNotificationDetails(
+    presentAlert: true,
+    presentBanner: true,
+    presentSound: sound,
+    categoryIdentifier: isTask ? _taskCategory : _noteCategory,
+  ),
+  android: const AndroidNotificationDetails('reminders', 'Reminders', importance: Importance.high),
+);
+
+/// Payloads carry the reminder key plus its text so a snoozed copy can be shown again.
+String _encodePayload(String key, String title, String body) => jsonEncode({'k': key, 't': title, 'b': body});
+
+({String key, String title, String body})? decodePayload(String? p) {
+  if (p == null) return null;
+  try {
+    final j = jsonDecode(p) as Map<String, Object?>;
+    return (key: j['k'] as String, title: j['t'] as String? ?? 'Reminder', body: j['b'] as String? ?? '');
+  } catch (_) {
+    // Older versions stored a bare task id.
+    return (key: p.contains(':') ? p : 'task:$p', title: 'Reminder', body: '');
+  }
+}
+
+/// Snoozes a delivered reminder: shows it again after the user's snooze length.
+Future<void> _snooze(NotificationResponse r, {int? minutes, bool? sound}) async {
+  final prefs = await SharedPreferences.getInstance();
+  final m = minutes ?? prefs.getInt(prefSnoozeMinutes) ?? 10;
+  final s = sound ?? prefs.getBool(prefSound) ?? true;
+  final p = decodePayload(r.payload);
+  if (p == null) return;
+  final key = p.key;
+  await _plugin.zonedSchedule(
+    id: notificationIdFor(key, 9),
+    title: p.title,
+    body: p.body.isEmpty ? 'Snoozed' : p.body,
+    scheduledDate: tz.TZDateTime.now(tz.local).add(Duration(minutes: m)),
+    notificationDetails: _details(isTask: key.startsWith('task:'), sound: s),
+    androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+    payload: r.payload,
+  );
+}
+
+/// Actions chosen while the app isn't running are queued as small files and applied by the
+/// app the next time it starts or comes to the foreground.
+abstract final class PendingActions {
+  static Future<Directory> _dir() async {
+    final d = Directory('${(await getApplicationSupportDirectory()).path}/pending_actions');
+    await d.create(recursive: true);
+    return d;
+  }
+
+  static Future<void> add(String action, String key) async {
+    final d = await _dir();
+    final tmp = File('${d.path}/.${DateTime.now().microsecondsSinceEpoch}.tmp');
+    await tmp.writeAsString(jsonEncode({'action': action, 'key': key}), flush: true);
+    await tmp.rename(tmp.path.replaceFirst('/.', '/').replaceFirst('.tmp', '.json'));
+  }
+
+  /// Returns queued actions in order and removes them.
+  static Future<List<(String, String)>> drain() async {
+    final d = await _dir();
+    final files = (await d.list().toList()).whereType<File>().where((f) => f.path.endsWith('.json')).toList()
+      ..sort((a, b) => a.path.compareTo(b.path));
+    final out = <(String, String)>[];
+    for (final f in files) {
+      try {
+        final j = jsonDecode(await f.readAsString()) as Map<String, Object?>;
+        out.add((j['action'] as String, j['key'] as String));
+      } catch (_) {}
+      await f.delete();
+    }
+    return out;
+  }
+}
+
+/// Runs in a background isolate when a notification action is chosen while the app is closed.
+@pragma('vm:entry-point')
+Future<void> notificationBackgroundHandler(NotificationResponse r) async {
+  WidgetsFlutterBinding.ensureInitialized();
+  DartPluginRegistrant.ensureInitialized();
+  await _initTimeZone();
+  await _plugin.initialize(settings: _settings());
+  if (r.actionId == actionSnooze) {
+    await _snooze(r);
+  } else if (r.actionId == actionDone) {
+    final p = decodePayload(r.payload);
+    if (p != null) await PendingActions.add(actionDone, p.key);
+  }
+}
+
 /// Delivers reminders with flutter_local_notifications.
 class LocalReminderScheduler implements ReminderScheduler {
-  LocalReminderScheduler({this.onOpenTask});
+  LocalReminderScheduler({required this.onOpen, required this.onComplete});
 
-  /// Called with the task id when the user taps a reminder.
-  final void Function(String taskId)? onOpenTask;
+  /// Called with a reminder key ("task:…"/"note:…") when the user taps a notification.
+  final void Function(String key) onOpen;
 
-  final _plugin = FlutterLocalNotificationsPlugin();
+  /// Called when "Mark as Done" is chosen while the app is running.
+  final void Function(String key) onComplete;
+
+  NotificationPrefs prefs = const NotificationPrefs();
   bool _ready = false;
 
   Future<void> init() async {
-    tzdata.initializeTimeZones();
-    try {
-      final zone = await FlutterTimezone.getLocalTimezone();
-      tz.setLocalLocation(tz.getLocation(zone.identifier));
-    } catch (e) {
-      debugPrint('Could not resolve local time zone, using UTC: $e');
-    }
+    await _initTimeZone();
     await _plugin.initialize(
-      settings: const InitializationSettings(
-        // Permission is requested when the user first sets a reminder, not at launch.
-        iOS: DarwinInitializationSettings(
-          requestAlertPermission: false,
-          requestBadgePermission: false,
-          requestSoundPermission: false,
-        ),
-        macOS: DarwinInitializationSettings(
-          requestAlertPermission: false,
-          requestBadgePermission: false,
-          requestSoundPermission: false,
-        ),
-        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-      ),
-      onDidReceiveNotificationResponse: (r) {
-        final id = r.payload;
-        if (id != null) onOpenTask?.call(id);
-      },
+      settings: _settings(),
+      onDidReceiveNotificationResponse: _handle,
+      onDidReceiveBackgroundNotificationResponse: notificationBackgroundHandler,
     );
     _ready = true;
-
-    // A reminder tapped while the app was closed launches it; open that task once ready.
     final launch = await _plugin.getNotificationAppLaunchDetails();
-    final payload = launch?.notificationResponse?.payload;
-    if ((launch?.didNotificationLaunchApp ?? false) && payload != null) onOpenTask?.call(payload);
+    final response = launch?.notificationResponse;
+    if ((launch?.didNotificationLaunchApp ?? false) && response != null) _handle(response);
+  }
+
+  void _handle(NotificationResponse r) {
+    final key = decodePayload(r.payload)?.key;
+    if (key == null) return;
+    switch (r.actionId) {
+      case actionSnooze:
+        _snooze(r, minutes: prefs.snoozeMinutes, sound: prefs.sound);
+      case actionDone:
+        onComplete(key);
+      default:
+        onOpen(key);
+    }
   }
 
   @override
@@ -118,52 +294,84 @@ class LocalReminderScheduler implements ReminderScheduler {
   }
 
   @override
-  Future<void> sync(TaskItem t) async {
-    if (!_ready) return;
-    final id = notificationIdFor(t.id);
-    await _plugin.cancel(id: id);
-    if (!_shouldSchedule(t)) return;
-    try {
-      await _plugin.zonedSchedule(
-        id: id,
-        title: t.title,
-        body: t.due != null ? 'Due ${_dueLabel(t.due!)}' : 'Reminder',
-        scheduledDate: tz.TZDateTime.from(t.reminder!, tz.local),
-        notificationDetails: const NotificationDetails(
-          iOS: DarwinNotificationDetails(presentAlert: true, presentSound: true, presentBanner: true),
-          android: AndroidNotificationDetails('reminders', 'Task reminders', importance: Importance.high),
-        ),
-        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-        payload: t.id,
-      );
-    } catch (e) {
-      debugPrint('Could not schedule reminder: $e');
-    }
+  Future<bool?> permissionGranted() async {
+    if (!_ready) return null;
+    final ios = _plugin.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
+    final opts = await ios?.checkPermissions();
+    return opts?.isEnabled;
   }
 
-  static String _dueLabel(DateTime d) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final diff = DateTime(d.year, d.month, d.day).difference(today).inDays;
-    if (diff == 0) return 'today';
-    if (diff == 1) return 'tomorrow';
-    return '${d.month}/${d.day}';
+  Future<void> _cancelKey(String key) async {
+    for (var slot = 0; slot < 6; slot++) {
+      await _plugin.cancel(id: notificationIdFor(key, slot));
+    }
   }
 
   @override
-  Future<void> cancel(String taskId) async {
-    if (_ready) await _plugin.cancel(id: notificationIdFor(taskId));
+  Future<void> sync(String key, Reminder? r) async {
+    if (!_ready) return;
+    await _cancelKey(key);
+    if (r == null || !prefs.enabled) return;
+    final first = r.nextFire;
+    if (first == null) return;
+    final details = _details(isTask: r.isTask, sound: prefs.sound);
+    Future<void> schedule(int slot, DateTime at, DateTimeComponents? match) async {
+      try {
+        await _plugin.zonedSchedule(
+          id: notificationIdFor(key, slot),
+          title: r.title,
+          body: r.body,
+          scheduledDate: tz.TZDateTime.from(at, tz.local),
+          notificationDetails: details,
+          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+          matchDateTimeComponents: match,
+          payload: _encodePayload(key, r.title, r.body),
+        );
+      } catch (e) {
+        debugPrint('Could not schedule reminder: $e');
+      }
+    }
+
+    switch (r.repeat) {
+      case RepeatRule.none:
+        await schedule(0, first, null);
+      case RepeatRule.daily:
+        await schedule(0, first, DateTimeComponents.time);
+      case RepeatRule.weekly:
+        await schedule(0, first, DateTimeComponents.dayOfWeekAndTime);
+      case RepeatRule.monthly:
+        await schedule(0, first, DateTimeComponents.dayOfMonthAndTime);
+      case RepeatRule.yearly:
+        await schedule(0, first, DateTimeComponents.dateAndTime);
+      case RepeatRule.weekdays:
+        // One weekly notification per weekday.
+        var d = first;
+        for (var i = 0; i < 5; i++) {
+          await schedule(i + 1, d, DateTimeComponents.dayOfWeekAndTime);
+          d = RepeatRule.weekdays.next(d);
+        }
+    }
   }
 
   @override
-  Future<void> syncAll(List<TaskItem> tasks) async {
+  Future<void> syncAll(List<Reminder> all) async {
     if (!_ready) return;
-    final wanted = {for (final t in tasks.where(_shouldSchedule)) notificationIdFor(t.id)};
-    for (final p in await _plugin.pendingNotificationRequests()) {
-      if (!wanted.contains(p.id)) await _plugin.cancel(id: p.id);
+    await _plugin.cancelAll();
+    for (final r in all) {
+      await sync(r.key, r);
     }
-    for (final t in tasks) {
-      if (_shouldSchedule(t)) await sync(t);
-    }
+  }
+
+  @override
+  Future<void> showTest() async {
+    if (!_ready) return;
+    await _plugin.zonedSchedule(
+      id: 7,
+      title: 'Reminders are working',
+      body: 'This is how your reminders will look.',
+      scheduledDate: tz.TZDateTime.now(tz.local).add(const Duration(seconds: 5)),
+      notificationDetails: _details(isTask: false, sound: prefs.sound),
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+    );
   }
 }

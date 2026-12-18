@@ -13,6 +13,7 @@ import '../../widgets/common.dart';
 import '../../widgets/items.dart';
 import '../../widgets/large_title_page.dart';
 import '../shell/app_shell.dart';
+import '../tags/tags_screen.dart';
 import 'note_actions.dart';
 import 'note_bin_screen.dart';
 import 'notes_view_options.dart';
@@ -102,6 +103,10 @@ class _NotesScreenState extends State<NotesScreen> {
           actions: [
             item('Select Notes', () => _setSelecting(true)),
             item('View Options', _openViewOptions),
+            item(
+              'Manage Tags',
+              () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const TagsScreen())),
+            ),
             item('Archive (${store.archivedNotes.length})', () => _openBin(NoteBin.archive)),
             item('Recently Deleted (${store.trashedNotes.length})', () => _openBin(NoteBin.trash)),
           ],

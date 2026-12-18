@@ -6,6 +6,7 @@ import '../core/format.dart';
 import '../editor/rich_text.dart';
 import '../core/haptics.dart';
 import '../features/notes/note_actions.dart';
+import '../features/tags/tag_widgets.dart';
 import '../models/models.dart';
 import '../navigation.dart';
 import '../state/workspace_store.dart';
@@ -162,7 +163,9 @@ class NoteRow extends StatelessWidget {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(meta ?? Fmt.ago(note.updatedAt), style: AppType.caption.copyWith(color: c.inkTertiary)),
-                      if (col != null) Tag(label: '${col.emoji} ${col.name}'),
+                      if (col != null) MetaChip(label: '${col.emoji} ${col.name}'),
+                      for (final t in store.tagsOf(note).take(2)) TagChip(tag: t, small: true),
+                      if (note.reminder != null) const MetaChip(label: '', icon: CupertinoIcons.bell),
                     ],
                   ),
                 ],
@@ -292,7 +295,10 @@ class NoteGridCard extends StatelessWidget {
                     style: AppType.caption.copyWith(color: c.inkTertiary),
                   ),
                 ),
-                if (col != null) ...[const SizedBox(width: 6), Flexible(child: Tag(label: '${col.emoji} ${col.name}'))],
+                if (col != null) ...[
+                  const SizedBox(width: 6),
+                  Flexible(child: MetaChip(label: '${col.emoji} ${col.name}')),
+                ],
               ],
             ),
           ],
@@ -446,30 +452,35 @@ class TaskRow extends StatelessWidget {
 
     final meta = <Widget>[
       if (showReminder && task.reminder != null)
-        Tag(label: Fmt.dayAndTime(task.reminder!), icon: CupertinoIcons.bell, color: c.blue)
+        MetaChip(label: Fmt.dayAndTime(task.reminder!), icon: CupertinoIcons.bell, color: c.blue)
       else if (task.due != null)
-        Tag(
+        MetaChip(
           label: overdue ? 'Overdue · ${Fmt.relativeDay(task.due!)}' : Fmt.relativeDay(task.due!),
           icon: CupertinoIcons.calendar,
           color: overdue ? Theme.of(context).colorScheme.error : null,
         ),
       if (!showReminder && task.reminder != null && !task.done)
-        Tag(label: Fmt.time(task.reminder!), icon: CupertinoIcons.bell, color: c.blue),
+        MetaChip(label: Fmt.time(task.reminder!), icon: CupertinoIcons.bell, color: c.blue),
       if (task.priority.index >= TaskPriority.high.index)
-        Tag(label: task.priority.label, icon: CupertinoIcons.flag_fill, color: priorityColor(context, task.priority)),
+        MetaChip(
+          label: task.priority.label,
+          icon: CupertinoIcons.flag_fill,
+          color: priorityColor(context, task.priority),
+        ),
+      if (task.repeat != RepeatRule.none) const MetaChip(label: '', icon: CupertinoIcons.repeat),
       if (task.subtasks.isNotEmpty)
-        Tag(label: '${task.subtasksDone}/${task.subtasks.length}', icon: CupertinoIcons.checkmark_square),
+        MetaChip(label: '${task.subtasksDone}/${task.subtasks.length}', icon: CupertinoIcons.checkmark_square),
       if (cat != null)
-        Tag(
+        MetaChip(
           label: '${cat.emoji} ${cat.name}',
           color: TextPalette.colors[cat.colorIndex % 9].text(Theme.of(context).brightness),
         ),
       if (linked.isNotEmpty)
-        Tag(
+        MetaChip(
           label: linked.length == 1 ? linked.first.displayTitle : '${linked.length} notes',
           icon: CupertinoIcons.doc_text,
         ),
-      if (col != null) Tag(label: '${col.emoji} ${col.name}'),
+      if (col != null) MetaChip(label: '${col.emoji} ${col.name}'),
     ];
 
     return Semantics(
@@ -484,7 +495,14 @@ class TaskRow extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            TaskCheckbox(done: task.done, priority: task.priority, onChanged: () => store.toggleTask(task)),
+            TaskCheckbox(
+              done: task.done,
+              priority: task.priority,
+              onChanged: () {
+                final next = store.toggleTask(task);
+                if (next != null) showAppSnackBar(context, 'Done. Next: ${Fmt.relativeDay(next)}');
+              },
+            ),
             Expanded(
               child: Pressable(
                 scale: 0.99,

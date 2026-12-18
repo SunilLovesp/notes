@@ -128,14 +128,14 @@ void main() {
       final soon = DateTime.now().add(const Duration(hours: 2));
       final t = w.createTask(title: 'Call', reminder: soon);
       final past = w.createTask(title: 'Old', reminder: DateTime.now().subtract(const Duration(hours: 1)));
-      expect(reminders.scheduled, {t.id});
+      expect(reminders.scheduled.keys, ['task:${t.id}']);
       w.toggleTask(t);
       expect(reminders.scheduled, isEmpty);
       w.toggleTask(t);
-      expect(reminders.scheduled, {t.id});
+      expect(reminders.scheduled.keys, ['task:${t.id}']);
       w.deleteTask(t);
       expect(reminders.scheduled, isEmpty);
-      expect(reminders.scheduled.contains(past.id), isFalse);
+      expect(reminders.scheduled.containsKey('task:${past.id}'), isFalse);
       expect(notificationIdFor('abc'), notificationIdFor('abc'));
       expect(notificationIdFor('abc'), isNonNegative);
     });
@@ -211,6 +211,10 @@ void main() {
       await tester.pumpAndSettle();
 
       Future<void> tapChip(String label) async {
+        final sheetList = find
+            .descendant(of: find.byKey(const Key('task-sheet-list')), matching: find.byType(Scrollable))
+            .first;
+        await tester.scrollUntilVisible(find.text(label), 150, scrollable: sheetList);
         final f = find.text(label).last;
         await tester.ensureVisible(f);
         await tester.pumpAndSettle();

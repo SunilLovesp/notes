@@ -2,7 +2,9 @@ import 'dart:io';
 
 import 'package:cross_file/cross_file.dart';
 
+import '../editor/block.dart';
 import '../models/models.dart' show newId;
+import 'native_bridge.dart';
 
 /// Stores images, files and audio added to notes.
 ///
@@ -35,10 +37,33 @@ abstract final class Attachments {
   static Future<void> collectGarbage(Set<String> referenced) async {
     if (_dir == null || !await _dir!.exists()) return;
     await for (final entity in _dir!.list()) {
-      if (entity is File && !referenced.contains(entity.uri.pathSegments.last)) {
+      final name = entity.uri.pathSegments.last;
+      // Thumbnails live next to their file and go with it.
+      final owner = name.endsWith('.thumb.png') ? name.substring(0, name.length - '.thumb.png'.length) : name;
+      if (entity is File && !referenced.contains(owner)) {
         await entity.delete();
       }
     }
+  }
+
+  /// Copies an attachment to a temporary file named after its display name, so files shared
+  /// to other apps have a friendly name. Returns the copy's path.
+  static Future<String> exportCopy(Block b) async {
+    final src = file(b.file!);
+    final name = (b.fileName?.trim().isNotEmpty ?? false) ? b.fileName!.trim() : b.file!;
+    final dir = Directory('${Directory.systemTemp.path}/share-${DateTime.now().millisecondsSinceEpoch}');
+    await dir.create(recursive: true);
+    final out = '${dir.path}/${name.replaceAll('/', '-')}';
+    await src.copy(out);
+    return out;
+  }
+
+  /// A cached Quick Look thumbnail for an attachment (PDFs, documents), or null.
+  static Future<String?> thumbnailFor(Block b) async {
+    if (!exists(b.file)) return null;
+    final out = file('${b.file}.thumb.png');
+    if (await out.exists()) return out.path;
+    return NativeBridge.thumbnail(file(b.file!).path, out.path);
   }
 
   static Future<void> deleteAll() async {

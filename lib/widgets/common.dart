@@ -447,8 +447,8 @@ class GroupedRow extends StatelessWidget {
 }
 
 /// Small pill used for metadata (due date, collection, etc.).
-class Tag extends StatelessWidget {
-  const Tag({super.key, required this.label, this.icon, this.color});
+class MetaChip extends StatelessWidget {
+  const MetaChip({super.key, required this.label, this.icon, this.color});
 
   final String label;
   final IconData? icon;

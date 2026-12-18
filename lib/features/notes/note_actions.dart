@@ -1,9 +1,13 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/haptics.dart';
+import '../../editor/block.dart';
 import '../../models/models.dart';
+import '../../services/attachments.dart';
+import '../../services/native_bridge.dart';
 import '../../navigation.dart';
 import '../../state/workspace_store.dart';
 import '../../widgets/common.dart';
@@ -193,4 +197,18 @@ Future<void> showNoteActions(BuildContext context, Note note, {VoidCallback? onS
       ),
     ),
   );
+}
+
+/// Shares a note through the system share sheet: its text plus any attached files.
+Future<void> shareNote(BuildContext context, Note note) async {
+  final text = [if (note.title.trim().isNotEmpty) note.title.trim(), blocksToMarkdown(note.blocks)].join('\n\n');
+  final files = <String>[
+    for (final b in note.blocks)
+      if (b.file != null && Attachments.exists(b.file)) await Attachments.exportCopy(b),
+  ];
+  final shown = await NativeBridge.share(paths: files, text: text);
+  if (!shown && !NativeBridge.isIOS && context.mounted) {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (context.mounted) showAppSnackBar(context, 'Copied to clipboard');
+  }
 }

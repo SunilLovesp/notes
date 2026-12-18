@@ -8,17 +8,25 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../core/haptics.dart';
 import '../services/attachments.dart';
+import '../services/native_bridge.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/emoji_picker.dart';
+import '../navigation.dart';
 import 'block.dart';
 import 'block_text_controller.dart';
 import 'document_controller.dart';
+import 'audio_recorder_sheet.dart';
 import 'media_blocks.dart';
 import 'rich_text.dart';
 
-void showEditorToast(BuildContext context, String message) => showAppSnackBar(context, message);
+/// Editor actions often run after a sheet closes. Opening the sheet takes focus from the text
+/// field, which hides the toolbar that started the action — so its context may be gone by
+/// then. Fall back to the app's root navigator context in that case.
+BuildContext liveContext(BuildContext c) => c.mounted ? c : (rootNavigatorKey.currentContext ?? c);
+
+void showEditorToast(BuildContext context, String message) => showAppSnackBar(liveContext(context), message);
 
 /// Adds https:// when the user typed a bare domain.
 String normalizeUrl(String raw) {
@@ -29,13 +37,17 @@ String normalizeUrl(String raw) {
 }
 
 Future<void> openExternalLink(BuildContext context, String url) async {
+  context = liveContext(context);
   final uri = Uri.tryParse(normalizeUrl(url));
   final ok = uri != null && await launchUrl(uri, mode: LaunchMode.externalApplication).catchError((_) => false);
   if (!ok && context.mounted) showEditorToast(context, 'Couldn\'t open this link');
 }
 
+/// Previews an attachment with Quick Look (falls back to another app where unavailable).
 Future<void> openAttachment(BuildContext context, Block b) async {
+  context = liveContext(context);
   if (!Attachments.exists(b.file)) return;
+  if (await NativeBridge.previewFile(Attachments.file(b.file!).path, title: b.fileName)) return;
   final result = await OpenFilex.open(Attachments.file(b.file!).path);
   if (result.type != ResultType.done && context.mounted) {
     showEditorToast(context, 'No app available to open this file');
@@ -54,6 +66,7 @@ Future<void> runBlockCommand(
   BlockType type, {
   bool fromSlash = false,
 }) async {
+  context = liveContext(context);
   Haptics.light();
   final at = fromSlash ? doc.consumeSlash() : doc.activeBlock;
 
@@ -72,8 +85,10 @@ Future<void> runBlockCommand(
     block = await pickImageBlock(context);
   } else if (type == BlockType.link) {
     block = await _askLinkBlock(context);
-  } else if (type == BlockType.file || type == BlockType.audio) {
-    block = await _pickFileBlock(type == BlockType.audio ? FileType.audio : FileType.any, type);
+  } else if (type == BlockType.file) {
+    block = await _fileSource(context);
+  } else if (type == BlockType.audio) {
+    block = await _audioSource(context);
   } else {
     block = DocumentController.newBlock(type);
   }
@@ -123,6 +138,54 @@ Future<Block?> pickImageBlock(BuildContext context) async {
     }
     return null;
   }
+}
+
+/// "File": scan a document (VisionKit → PDF) or pick a file with the system document picker.
+Future<Block?> _fileSource(BuildContext context) async {
+  final choice = await showCupertinoModalPopup<String>(
+    context: context,
+    builder: (ctx) => CupertinoActionSheet(
+      title: const Text('Add file'),
+      actions: [
+        CupertinoActionSheetAction(onPressed: () => Navigator.pop(ctx, 'scan'), child: const Text('Scan Document')),
+        CupertinoActionSheetAction(onPressed: () => Navigator.pop(ctx, 'pick'), child: const Text('Choose File')),
+      ],
+      cancelButton: CupertinoActionSheetAction(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+    ),
+  );
+  if (choice == 'pick') return _pickFileBlock(FileType.any, BlockType.file);
+  if (choice != 'scan') return null;
+  try {
+    final scan = await NativeBridge.scanDocument();
+    if (scan == null) return null;
+    final now = DateTime.now();
+    final name = 'Scan ${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}.pdf';
+    final stored = await Attachments.import(XFile(scan.path), originalName: name);
+    return Block(type: BlockType.file, file: stored.name, fileName: name, fileSize: stored.size);
+  } on PlatformException catch (e) {
+    if (context.mounted) {
+      showEditorToast(context, e.code == 'unsupported' ? 'Scanning needs a device with a camera' : 'Couldn\'t scan');
+    }
+    return null;
+  }
+}
+
+/// "Audio": record a voice memo or attach an audio file.
+Future<Block?> _audioSource(BuildContext context) async {
+  final choice = await showCupertinoModalPopup<String>(
+    context: context,
+    builder: (ctx) => CupertinoActionSheet(
+      title: const Text('Add audio'),
+      actions: [
+        CupertinoActionSheetAction(onPressed: () => Navigator.pop(ctx, 'record'), child: const Text('Record Audio')),
+        CupertinoActionSheetAction(onPressed: () => Navigator.pop(ctx, 'pick'), child: const Text('Choose Audio File')),
+      ],
+      cancelButton: CupertinoActionSheetAction(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+    ),
+  );
+  if (choice == 'pick') return _pickFileBlock(FileType.audio, BlockType.audio);
+  if (choice == 'record' && context.mounted) return recordAudioBlock(context);
+  return null;
 }
 
 Future<Block?> _pickFileBlock(FileType fileType, BlockType blockType) async {
@@ -196,6 +259,7 @@ Future<({String url, String? label})?> askLink(
 
 /// Inline link on the selection (or edits the link under the caret).
 Future<void> editInlineLink(BuildContext context, DocumentController doc, BlockTextController c) async {
+  context = liveContext(context);
   final existing = c.linkAtCaret;
   final sel = c.contentSelection;
   final r = await askLink(
@@ -240,10 +304,13 @@ Future<void> showInsertSheet(BuildContext context, DocumentController doc) async
     doc.restoreFocus();
     return;
   }
-  if (context.mounted) await runBlockCommand(context, doc, type);
+  // liveContext swaps in a mounted context if the toolbar went away while the sheet was open.
+  // ignore: use_build_context_synchronously
+  await runBlockCommand(liveContext(context), doc, type);
 }
 
 Future<void> showTurnIntoSheet(BuildContext context, DocumentController doc, Block b) async {
+  context = liveContext(context);
   final type = await showAppSheet<BlockType>(
     context,
     expand: true,
@@ -371,6 +438,7 @@ class BlockTypeRow extends StatelessWidget {
 
 /// Long-press / handle menu for a block.
 Future<void> showBlockMenu(BuildContext context, DocumentController doc, Block b) async {
+  context = liveContext(context);
   final i = doc.indexOfId(b.id);
   if (i < 0) return;
   final vis = doc.visibleBlocks;
@@ -398,7 +466,11 @@ Future<void> showBlockMenu(BuildContext context, DocumentController doc, Block b
     ],
     if (b.type == BlockType.date) ('Change date', () => pickBlockDate(context, doc, b), false),
     if (b.type == BlockType.image) ('View full screen', () => openImageViewer(context, b), false),
-    if (b.type == BlockType.file || b.type == BlockType.audio) ('Open with…', () => openAttachment(context, b), false),
+    if (b.type.isMedia) ...[
+      if (b.type != BlockType.image) ('Preview', () => openAttachment(context, b), false),
+      ('Rename…', () => renameAttachment(context, doc, b), false),
+      ('Share…', () => shareAttachment(context, b), false),
+    ],
     ('Duplicate', () => doc.duplicate(b), false),
     ('Copy', () => _copyBlock(context, b), false),
     (
@@ -450,6 +522,7 @@ void _copyBlock(BuildContext context, Block b) {
 }
 
 Future<void> editCalloutStyle(BuildContext context, DocumentController doc, Block b) async {
+  context = liveContext(context);
   final choice = await showCupertinoModalPopup<String>(
     context: context,
     builder: (ctx) => CupertinoActionSheet(
@@ -557,6 +630,7 @@ const codeLanguages = [
 ];
 
 Future<void> pickCodeLanguage(BuildContext context, DocumentController doc, Block b) async {
+  context = liveContext(context);
   final c = context.colors;
   final lang = await showAppSheet<String>(
     context,
@@ -590,6 +664,7 @@ Future<void> pickCodeLanguage(BuildContext context, DocumentController doc, Bloc
 }
 
 Future<void> pickBlockDate(BuildContext context, DocumentController doc, Block b) async {
+  context = liveContext(context);
   var value = b.date ?? DateTime.now();
   var includeTime = b.includeTime;
   final c = context.colors;
@@ -655,4 +730,46 @@ Future<void> pickBlockDate(BuildContext context, DocumentController doc, Block b
       ..date = value
       ..includeTime = includeTime,
   );
+}
+
+Future<void> renameAttachment(BuildContext context, DocumentController doc, Block b) async {
+  context = liveContext(context);
+  final current = b.fileName ?? '';
+  final dot = current.lastIndexOf('.');
+  final ext = dot > 0 ? current.substring(dot) : '';
+  final controller = TextEditingController(text: dot > 0 ? current.substring(0, dot) : current);
+  final name = await showCupertinoDialog<String>(
+    context: context,
+    builder: (ctx) => CupertinoAlertDialog(
+      title: const Text('Rename'),
+      content: Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: CupertinoTextField(
+          controller: controller,
+          autofocus: true,
+          suffix: ext.isEmpty ? null : Padding(padding: const EdgeInsets.only(right: 8), child: Text(ext)),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+      ),
+      actions: [
+        CupertinoDialogAction(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        CupertinoDialogAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.pop(ctx, controller.text),
+          child: const Text('Rename'),
+        ),
+      ],
+    ),
+  );
+  controller.dispose();
+  if (name == null || name.trim().isEmpty) return;
+  doc.update(b, (x) => x.fileName = '${name.trim()}$ext');
+}
+
+Future<void> shareAttachment(BuildContext context, Block b) async {
+  context = liveContext(context);
+  if (!Attachments.exists(b.file)) return;
+  final path = await Attachments.exportCopy(b);
+  final ok = await NativeBridge.share(paths: [path]);
+  if (!ok && !NativeBridge.isIOS && context.mounted) showEditorToast(context, 'Sharing isn\'t available here');
 }

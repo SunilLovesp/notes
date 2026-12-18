@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -272,12 +273,27 @@ class _ImageViewer extends StatelessWidget {
 // File
 // ---------------------------------------------------------------------------
 
-class _FileBlock extends StatelessWidget {
+class _FileBlock extends StatefulWidget {
   const _FileBlock({required this.block});
   final Block block;
 
   @override
+  State<_FileBlock> createState() => _FileBlockState();
+}
+
+class _FileBlockState extends State<_FileBlock> {
+  // Quick Look thumbnail (first page of a PDF, a document's cover…), cached next to the file.
+  late Future<String?> _thumb = Attachments.thumbnailFor(widget.block);
+
+  @override
+  void didUpdateWidget(_FileBlock old) {
+    super.didUpdateWidget(old);
+    if (old.block.file != widget.block.file) _thumb = Attachments.thumbnailFor(widget.block);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final block = widget.block;
     final c = context.colors;
     if (!Attachments.exists(block.file)) return const _Missing('File');
     final name = block.fileName ?? 'File';
@@ -285,29 +301,51 @@ class _FileBlock extends StatelessWidget {
     return _Card(
       semanticLabel: 'File $name, ${Attachments.formatSize(block.fileSize)}. Opens the file',
       onTap: () => openAttachment(context, block),
-      child: Row(
+      child: Column(
         children: [
-          _iconTile(context, CupertinoIcons.doc_fill, c.blue),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppType.headline.copyWith(color: c.ink, fontSize: 15),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '$ext · ${Attachments.formatSize(block.fileSize)}',
-                  style: AppType.footnote.copyWith(color: c.inkSecondary),
-                ),
-              ],
-            ),
+          FutureBuilder<String?>(
+            future: _thumb,
+            builder: (context, snap) => snap.data == null
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        color: c.fill,
+                        height: 180,
+                        width: double.infinity,
+                        alignment: Alignment.center,
+                        child: Image.file(File(snap.data!), fit: BoxFit.contain),
+                      ),
+                    ),
+                  ),
           ),
-          Icon(CupertinoIcons.arrow_up_right_square, size: 18, color: c.inkTertiary),
+          Row(
+            children: [
+              _iconTile(context, CupertinoIcons.doc_fill, c.blue),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppType.headline.copyWith(color: c.ink, fontSize: 15),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '$ext · ${Attachments.formatSize(block.fileSize)}',
+                      style: AppType.footnote.copyWith(color: c.inkSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(CupertinoIcons.eye, size: 18, color: c.inkTertiary),
+            ],
+          ),
         ],
       ),
     );

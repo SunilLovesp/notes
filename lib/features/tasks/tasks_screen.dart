@@ -587,7 +587,8 @@ class _SwipeTask extends StatelessWidget {
         if (dir == DismissDirection.startToEnd) {
           // Completing keeps the row in place briefly instead of removing it.
           task.done ? Haptics.selection() : Haptics.medium();
-          store.toggleTask(task);
+          final next = store.toggleTask(task);
+          if (next != null) showAppSnackBar(context, 'Done. Next: ${Fmt.relativeDay(next)}');
           return false;
         }
         return true;

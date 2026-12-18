@@ -1,0 +1,59 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+/// Native iOS features: document scanning, Quick Look previews and thumbnails, the share
+/// sheet and audio recording (see `NativeBridge` in ios/Runner/AppDelegate.swift).
+///
+/// Every call fails soft (returns null/false) where the native side isn't available, such as
+/// in tests or on other platforms.
+abstract final class NativeBridge {
+  static const _channel = MethodChannel('notes/native');
+
+  static bool get isIOS => !kIsWeb && Platform.isIOS;
+
+  static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
+    try {
+      return await _channel.invokeMethod<T>(method, args);
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// Opens the document camera. Returns the path of a PDF of the scanned pages, or null if
+  /// cancelled. Throws a [PlatformException] with code `unsupported` where scanning isn't available.
+  static Future<({String path, int pages})?> scanDocument() async {
+    final r = await _call<Map<Object?, Object?>>('scanDocument');
+    if (r == null) return null;
+    return (path: r['path'] as String, pages: r['pages'] as int? ?? 1);
+  }
+
+  /// Shows a file in Quick Look. Returns false if it couldn't be shown.
+  static Future<bool> previewFile(String path, {String? title}) async =>
+      await _call<bool>('previewFile', {'path': path, 'title': title}) ?? false;
+
+  /// Renders a thumbnail of a file to [out] (PNG). Returns [out], or null if none could be made.
+  static Future<String?> thumbnail(String path, String out, {double width = 300, double height = 400}) =>
+      _call<String>('thumbnail', {'path': path, 'out': out, 'width': width, 'height': height});
+
+  /// Opens the share sheet. Returns whether the user completed a share.
+  static Future<bool> share({List<String> paths = const [], String? text}) async =>
+      await _call<bool>('share', {'paths': paths, 'text': text}) ?? false;
+
+  /// Starts recording to [path] (m4a). Throws a [PlatformException] with code `denied` when the
+  /// microphone isn't allowed.
+  static Future<bool> startRecording(String path) async => await _call<bool>('startRecording', {'path': path}) ?? false;
+
+  /// Elapsed seconds and input level (0–1) while recording.
+  static Future<({double seconds, double level})?> recordingStatus() async {
+    final r = await _call<Map<Object?, Object?>>('recordingStatus');
+    if (r == null) return null;
+    return (seconds: (r['seconds'] as num).toDouble(), level: (r['level'] as num).toDouble());
+  }
+
+  /// Stops recording; returns the recording's length in seconds.
+  static Future<double?> stopRecording() async => (await _call<num>('stopRecording'))?.toDouble();
+
+  static Future<void> cancelRecording() => _call<bool>('cancelRecording');
+}

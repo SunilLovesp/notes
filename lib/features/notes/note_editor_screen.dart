@@ -17,7 +17,10 @@ import '../../widgets/common.dart';
 import '../../widgets/emoji_picker.dart';
 import '../../navigation.dart';
 import '../tasks/linked_tasks.dart';
+import '../tags/tag_widgets.dart';
+import '../templates/templates_screen.dart';
 import 'note_actions.dart';
+import 'note_reminder_sheet.dart';
 
 /// Full-screen block editor for one note.
 ///
@@ -129,10 +132,14 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
       ] else ...[
         if (_doc.canUndo) ('Undo', _doc.undo, false),
         if (_doc.canRedo) ('Redo', _doc.redo, false),
+        ('Tags…', _editTags, false),
+        (note.reminder == null ? 'Remind me…' : 'Edit reminder…', () => showNoteReminderSheet(context, note), false),
         ('Add task for this note', () => createTask(context, linkNoteId: note.id), false),
         if (_store.tasksLinkedTo(note.id).isNotEmpty) ('Linked tasks', () => showLinkedTasks(context, note), false),
         ('Word count and info', _showInfo, false),
+        ('Share…', () => shareNote(context, note), false),
         ('Copy as text', _copyAll, false),
+        ('Save as template', () => showTemplateDetailsSheet(context, note: note), false),
         ('Move to…', () => moveNotesWithPicker(context, [note]), false),
         (note.emoji == null ? 'Add icon' : 'Change icon', _pickEmoji, false),
         ('Duplicate', () => duplicateNotesWithToast(context, [note]), false),
@@ -165,6 +172,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
       ),
     );
   }
+
+  void _editTags() => showTagPicker(
+    context,
+    title: 'Tags',
+    selected: _note.tagIds.toSet(),
+    onChanged: (ids) => _store.setNoteTags(_note, ids.toList()),
+  );
 
   void _copyAll() {
     final text = [
@@ -240,8 +254,18 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     final c = context.colors;
     // Rebuild the chrome (pin/star/collection) when the store changes, not the blocks.
     context.select<WorkspaceStore, Object>(
-      (s) =>
-          Object.hash(_note.pinned, _note.favorite, _note.archived, _note.deletedAt, _note.collectionId, _note.emoji),
+      (s) => Object.hash(
+        _note.pinned,
+        _note.favorite,
+        _note.archived,
+        _note.deletedAt,
+        _note.collectionId,
+        _note.emoji,
+        _note.reminder,
+        _note.reminderRepeat,
+        Object.hashAll(s.tagsOf(_note).map((t) => Object.hash(t.name, t.colorIndex))),
+        s.tasksLinkedTo(_note.id).length,
+      ),
     );
     final note = _note;
     final col = _store.collection(note.collectionId);
@@ -425,7 +449,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                 Pressable(
                   onTap: _readOnly ? null : () => moveNotesWithPicker(context, [note]),
                   semanticLabel: col == null ? 'Add to collection' : 'Collection ${col.name}. Change',
-                  child: Tag(
+                  child: MetaChip(
                     label: col == null ? 'Add to collection' : '${col.emoji} ${col.name}',
                     icon: col == null ? CupertinoIcons.folder_badge_plus : null,
                   ),
@@ -435,7 +459,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                 Pressable(
                   onTap: () => showLinkedTasks(context, note),
                   semanticLabel: 'Linked tasks',
-                  child: Tag(
+                  child: MetaChip(
                     label: () {
                       final linked = _store.tasksLinkedTo(note.id);
                       final open = linked.where((t) => !t.done).length;
@@ -445,8 +469,42 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                     color: c.accent,
                   ),
                 ),
+              if (note.reminder != null)
+                Pressable(
+                  onTap: _readOnly ? null : () => showNoteReminderSheet(context, note),
+                  semanticLabel: 'Reminder ${Fmt.dayAndTime(note.reminder!)}. Change',
+                  child: MetaChip(
+                    label: note.reminderRepeat == RepeatRule.none
+                        ? Fmt.dayAndTime(note.reminder!)
+                        : '${Fmt.time(note.reminder!)} · ${note.reminderRepeat.label.toLowerCase()}',
+                    icon: note.reminderRepeat == RepeatRule.none ? CupertinoIcons.bell : CupertinoIcons.repeat,
+                    color: c.blue,
+                  ),
+                ),
             ],
           ),
+          if (_store.tagsOf(note).isNotEmpty || !_readOnly) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final t in _store.tagsOf(note))
+                  TagChip(
+                    tag: t,
+                    small: true,
+                    onTap: () => openSearch(context, query: 'tag:${t.name.contains(' ') ? '"${t.name}"' : t.name} '),
+                  ),
+                if (!_readOnly)
+                  Pressable(
+                    semanticLabel: _store.tagsOf(note).isEmpty ? 'Add tags' : 'Edit tags',
+                    onTap: _editTags,
+                    child: MetaChip(label: _store.tagsOf(note).isEmpty ? 'Add tag' : 'Edit', icon: CupertinoIcons.tag),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 14),
           Divider(color: c.separator),
           const SizedBox(height: 6),

@@ -15,7 +15,10 @@ import '../../widgets/common.dart';
 import '../../widgets/emoji_picker.dart';
 import '../../widgets/large_title_page.dart';
 import '../../widgets/privacy_points.dart';
+import '../../navigation.dart';
 import '../home/customize_dashboard_sheet.dart';
+import '../tags/tags_screen.dart';
+import 'notification_settings.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -180,6 +183,7 @@ class SettingsScreen extends StatelessWidget {
             ),
           ),
         ),
+        const SliverToBoxAdapter(child: NotificationSettingsSection()),
         SliverToBoxAdapter(
           child: GroupedSection(
             header: 'General',
@@ -188,6 +192,17 @@ class SettingsScreen extends StatelessWidget {
                 icon: CupertinoIcons.house,
                 title: 'Customize Home',
                 onTap: () => showCustomizeDashboard(context),
+              ),
+              GroupedRow(
+                icon: CupertinoIcons.tag,
+                title: 'Tags',
+                value: '${context.watch<WorkspaceStore>().tags.length}',
+                onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const TagsScreen())),
+              ),
+              GroupedRow(
+                icon: CupertinoIcons.square_on_square,
+                title: 'Templates',
+                onTap: () => openTemplates(context),
               ),
               GroupedRow(
                 icon: CupertinoIcons.waveform,

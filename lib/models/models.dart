@@ -26,7 +26,11 @@ class Note {
     required this.updatedAt,
     this.scrollOffset = 0,
     this.order = 0,
-  }) : blocks = blocks ?? (body == null || body.isEmpty ? <Block>[] : parseMarkdown(body));
+    List<String>? tagIds,
+    this.reminder,
+    this.reminderRepeat = RepeatRule.none,
+  }) : tagIds = tagIds ?? [],
+       blocks = blocks ?? (body == null || body.isEmpty ? <Block>[] : parseMarkdown(body));
 
   final String id;
   String title;
@@ -51,6 +55,13 @@ class Note {
   /// Position inside its folder when the folder is sorted manually.
   double order;
 
+  /// Tags on this note (ids into the workspace's tag list).
+  final List<String> tagIds;
+
+  /// When to remind the user about this note, and how it repeats.
+  DateTime? reminder;
+  RepeatRule reminderRepeat;
+
   bool get isTrashed => deletedAt != null;
 
   String? _bodyCache;
@@ -60,6 +71,12 @@ class Note {
 
   /// Call after mutating [blocks].
   void contentChanged() => _bodyCache = null;
+
+  void setTagIdsFrom(List<String> ids) {
+    tagIds
+      ..clear()
+      ..addAll(ids);
+  }
 
   void replaceContent(List<Block> next) {
     blocks
@@ -90,6 +107,9 @@ class Note {
     'blocks': blocks.map((b) => b.toJson()).toList(),
     if (scrollOffset > 0) 'scroll': scrollOffset,
     if (order != 0) 'order': order,
+    if (tagIds.isNotEmpty) 'tags': tagIds,
+    if (reminder != null) 'reminder': reminder!.toIso8601String(),
+    if (reminderRepeat != RepeatRule.none) 'repeat': reminderRepeat.name,
     'emoji': emoji,
     'collectionId': collectionId,
     'pinned': pinned,
@@ -108,6 +128,9 @@ class Note {
     body: j['body'] as String?,
     scrollOffset: (j['scroll'] as num?)?.toDouble() ?? 0,
     order: (j['order'] as num?)?.toDouble() ?? 0,
+    tagIds: ((j['tags'] as List?) ?? const []).cast<String>().toList(),
+    reminder: _date(j['reminder']),
+    reminderRepeat: RepeatRule.values.asNameMap()[j['repeat']] ?? RepeatRule.none,
     emoji: j['emoji'] as String?,
     collectionId: j['collectionId'] as String?,
     pinned: j['pinned'] as bool? ?? false,
@@ -208,6 +231,7 @@ class TaskItem {
     List<String>? noteIds,
     required this.createdAt,
     this.completedAt,
+    this.repeat = RepeatRule.none,
   }) : subtasks = subtasks ?? [],
        noteIds = noteIds ?? [];
 
@@ -227,6 +251,9 @@ class TaskItem {
   final DateTime createdAt;
   DateTime? completedAt;
 
+  /// Repeating tasks move to their next occurrence when completed.
+  RepeatRule repeat;
+
   int get subtasksDone => subtasks.where((s) => s.done).length;
 
   TaskItem copy() => TaskItem(
@@ -243,6 +270,7 @@ class TaskItem {
     noteIds: List.of(noteIds),
     createdAt: createdAt,
     completedAt: completedAt,
+    repeat: repeat,
   );
 
   /// Copies every editable field from [other] (used when saving an edited copy).
@@ -262,6 +290,7 @@ class TaskItem {
       ..clear()
       ..addAll(other.noteIds);
     completedAt = other.completedAt;
+    repeat = other.repeat;
   }
 
   Map<String, Object?> toJson() => {
@@ -276,6 +305,7 @@ class TaskItem {
     'categoryId': ?categoryId,
     if (subtasks.isNotEmpty) 'subtasks': subtasks.map((s) => s.toJson()).toList(),
     if (noteIds.isNotEmpty) 'noteIds': noteIds,
+    if (repeat != RepeatRule.none) 'repeat': repeat.name,
     'createdAt': createdAt.toIso8601String(),
     'completedAt': completedAt?.toIso8601String(),
   };
@@ -292,6 +322,7 @@ class TaskItem {
     categoryId: j['categoryId'] as String?,
     subtasks: ((j['subtasks'] as List?) ?? const []).cast<Map<String, Object?>>().map(Subtask.fromJson).toList(),
     noteIds: ((j['noteIds'] as List?) ?? const []).cast<String>().toList(),
+    repeat: RepeatRule.values.asNameMap()[j['repeat']] ?? RepeatRule.none,
     createdAt: _date(j['createdAt'])!,
     completedAt: _date(j['completedAt']),
   );
@@ -427,20 +458,105 @@ class Collection {
   );
 }
 
+/// How a reminder (or a repeating task) recurs.
+enum RepeatRule {
+  none('Never'),
+  daily('Every day'),
+  weekdays('Weekdays'),
+  weekly('Every week'),
+  monthly('Every month'),
+  yearly('Every year');
+
+  const RepeatRule(this.label);
+  final String label;
+
+  /// The first occurrence strictly after [from], keeping the time of day.
+  DateTime next(DateTime from) {
+    DateTime addMonths(DateTime d, int m) {
+      final y = d.year + (d.month - 1 + m) ~/ 12;
+      final mo = (d.month - 1 + m) % 12 + 1;
+      final lastDay = DateTime(y, mo + 1, 0).day;
+      return DateTime(y, mo, d.day.clamp(1, lastDay), d.hour, d.minute);
+    }
+
+    switch (this) {
+      case RepeatRule.none:
+        return from;
+      case RepeatRule.daily:
+        return DateTime(from.year, from.month, from.day + 1, from.hour, from.minute);
+      case RepeatRule.weekdays:
+        var d = DateTime(from.year, from.month, from.day + 1, from.hour, from.minute);
+        while (d.weekday > DateTime.friday) {
+          d = DateTime(d.year, d.month, d.day + 1, d.hour, d.minute);
+        }
+        return d;
+      case RepeatRule.weekly:
+        return DateTime(from.year, from.month, from.day + 7, from.hour, from.minute);
+      case RepeatRule.monthly:
+        return addMonths(from, 1);
+      case RepeatRule.yearly:
+        return addMonths(from, 12);
+    }
+  }
+}
+
+/// A label on notes. Names are unique ignoring case.
+class Tag {
+  Tag({String? id, required this.name, this.colorIndex = 4}) : id = id ?? newId();
+
+  final String id;
+  String name;
+
+  /// Index into the text palette (`TextPalette.colors`).
+  int colorIndex;
+
+  Map<String, Object?> toJson() => {'id': id, 'name': name, 'color': colorIndex};
+
+  factory Tag.fromJson(Map<String, Object?> j) =>
+      Tag(id: j['id'] as String?, name: j['name'] as String? ?? '', colorIndex: j['color'] as int? ?? 4);
+}
+
+/// A note template: built in, or saved by the user from a note.
 class NoteTemplate {
-  const NoteTemplate({
-    required this.id,
+  NoteTemplate({
+    String? id,
     required this.name,
     required this.emoji,
     required this.description,
-    required this.body,
-  });
+    this.title = '',
+    required this.blocks,
+    this.builtIn = false,
+    this.category = 'Custom',
+  }) : id = id ?? newId();
 
   final String id;
-  final String name;
-  final String emoji;
-  final String description;
-  final String body;
+  String name;
+  String emoji;
+  String description;
+
+  /// Title for new notes; `{{date}}` becomes today's date.
+  String title;
+  final List<Block> blocks;
+  final bool builtIn;
+  final String category;
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    'emoji': emoji,
+    'description': description,
+    'title': title,
+    'blocks': blocks.map((b) => b.toJson()).toList(),
+  };
+
+  factory NoteTemplate.fromJson(Map<String, Object?> j) => NoteTemplate(
+    id: j['id'] as String?,
+    name: j['name'] as String? ?? 'Template',
+    emoji: j['emoji'] as String? ?? '📄',
+    description: j['description'] as String? ?? '',
+    title: j['title'] as String? ?? '',
+    blocks: ((j['blocks'] as List?) ?? const []).cast<Map<String, Object?>>().map(Block.fromJson).toList(),
+  );
 }
 
 enum ActivityKind { noteCreated, noteEdited, taskCreated, taskCompleted, collectionCreated }

@@ -388,14 +388,18 @@ class _DashboardSectionView extends StatelessWidget {
 
       case DashboardSection.reminders:
         final tasks = store.upcomingReminders.take(4).toList();
+        final reminderNotes = store.notesWithReminders.take(3).toList();
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             header(),
-            if (tasks.isEmpty)
+            if (tasks.isEmpty && reminderNotes.isEmpty)
               const EmptyHint(icon: CupertinoIcons.bell, message: 'No upcoming reminders.')
             else
-              card([for (final t in tasks) TaskRow(task: t, showReminder: true, dense: true)]),
+              card([
+                for (final t in tasks) TaskRow(task: t, showReminder: true, dense: true),
+                for (final n in reminderNotes) _CompactNoteRow(note: n, trailing: Fmt.dayAndTime(n.reminder!)),
+              ]),
           ],
         );
 
@@ -481,9 +485,12 @@ class _DashboardSectionView extends StatelessWidget {
 
 /// Smaller note row used inside dashboard cards.
 class _CompactNoteRow extends StatelessWidget {
-  const _CompactNoteRow({required this.note});
+  const _CompactNoteRow({required this.note, this.trailing});
 
   final Note note;
+
+  /// Replaces the "edited …" label (e.g. a reminder time).
+  final String? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -508,7 +515,7 @@ class _CompactNoteRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Text(Fmt.ago(note.updatedAt), style: AppType.footnote.copyWith(color: c.inkTertiary)),
+            Text(trailing ?? Fmt.ago(note.updatedAt), style: AppType.footnote.copyWith(color: c.inkTertiary)),
           ],
         ),
       ),

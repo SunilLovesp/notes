@@ -9,6 +9,7 @@ import '../../state/workspace_store.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/common.dart';
+import '../tags/tag_widgets.dart';
 
 enum EditedWithin {
   any('Any time', null),
@@ -27,20 +28,25 @@ const unfiledFilter = '__unfiled__';
 /// Filters applied on top of the All / Pinned / Favorites status.
 @immutable
 class NoteFilters {
-  const NoteFilters({this.collectionId, this.edited = EditedWithin.any});
+  const NoteFilters({this.collectionId, this.edited = EditedWithin.any, this.tagIds = const {}});
 
   /// Null for any collection, [unfiledFilter] for unfiled, otherwise a collection id.
   final String? collectionId;
   final EditedWithin edited;
 
-  bool get isActive => collectionId != null || edited != EditedWithin.any;
+  /// Notes must have at least one of these tags (empty = any).
+  final Set<String> tagIds;
 
-  NoteFilters copyWith({String? Function()? collectionId, EditedWithin? edited}) => NoteFilters(
+  bool get isActive => collectionId != null || edited != EditedWithin.any || tagIds.isNotEmpty;
+
+  NoteFilters copyWith({String? Function()? collectionId, EditedWithin? edited, Set<String>? tagIds}) => NoteFilters(
     collectionId: collectionId != null ? collectionId() : this.collectionId,
     edited: edited ?? this.edited,
+    tagIds: tagIds ?? this.tagIds,
   );
 
   bool matches(Note n, {Set<String>? collectionIds}) {
+    if (tagIds.isNotEmpty && !n.tagIds.any(tagIds.contains)) return false;
     if (collectionId == unfiledFilter && n.collectionId != null) return false;
     if (collectionId != null && collectionId != unfiledFilter) {
       if (!(collectionIds ?? {collectionId!}).contains(n.collectionId)) return false;
@@ -61,6 +67,8 @@ class NoteFilters {
     else if (collectionId != null)
       (store.collection(collectionId)?.name ?? 'Collection', (f) => f.copyWith(collectionId: () => null)),
     if (edited != EditedWithin.any) (edited.label, (f) => f.copyWith(edited: EditedWithin.any)),
+    for (final id in tagIds)
+      if (store.tag(id) != null) ('#${store.tag(id)!.name}', (f) => f.copyWith(tagIds: {...f.tagIds}..remove(id))),
   ];
 }
 
@@ -210,6 +218,28 @@ class _ViewOptionsSheetState extends State<_ViewOptionsSheet> {
                     ),
                 ],
               ),
+              if (store.tags.isNotEmpty) ...[
+                label('TAGS'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final t in [
+                      ...store.tags,
+                    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())))
+                      TagChip(
+                        tag: t,
+                        selected: _filters.tagIds.contains(t.id),
+                        trailing: _filters.tagIds.contains(t.id) ? '✓' : null,
+                        onTap: () {
+                          final next = {..._filters.tagIds};
+                          next.contains(t.id) ? next.remove(t.id) : next.add(t.id);
+                          _set(_filters.copyWith(tagIds: next));
+                        },
+                      ),
+                  ],
+                ),
+              ],
               label('LAST EDITED'),
               Wrap(
                 spacing: 8,

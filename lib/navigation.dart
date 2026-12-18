@@ -18,13 +18,20 @@ import 'widgets/common.dart';
 /// The app's root navigator, used to open a task when a reminder notification is tapped.
 final rootNavigatorKey = GlobalKey<NavigatorState>();
 
-/// Opens a task by id from outside the widget tree (e.g. a tapped reminder). Returns false
-/// if the app isn't ready yet.
-bool openTaskById(String taskId) {
+/// Opens the task or note behind a reminder key (`task:ID` / `note:ID`) from outside the
+/// widget tree, e.g. a tapped notification. Returns false if the app isn't ready yet.
+bool openReminderTarget(String key) {
   final ctx = rootNavigatorKey.currentContext;
   if (ctx == null) return false;
-  final task = ctx.read<WorkspaceStore>().task(taskId);
-  if (task != null) openTask(ctx, task);
+  final store = ctx.read<WorkspaceStore>();
+  final id = key.substring(key.indexOf(':') + 1);
+  if (key.startsWith('note:')) {
+    final n = store.note(id);
+    if (n != null) openNote(ctx, n);
+  } else {
+    final t = store.task(id);
+    if (t != null) openTask(ctx, t);
+  }
   return true;
 }
 
@@ -65,12 +72,12 @@ Future<void> openCollection(BuildContext context, Collection c) =>
 Future<Collection?> createCollection(BuildContext context, {String? parentId}) =>
     showAppSheet<Collection>(context, builder: (_) => CollectionSheet(parentId: parentId));
 
-Future<void> openSearch(BuildContext context) => Navigator.of(context, rootNavigator: true).push(
+Future<void> openSearch(BuildContext context, {String query = ''}) => Navigator.of(context, rootNavigator: true).push(
   PageRouteBuilder(
     opaque: false,
     transitionDuration: const Duration(milliseconds: 280),
     reverseTransitionDuration: const Duration(milliseconds: 220),
-    pageBuilder: (_, _, _) => const SearchScreen(),
+    pageBuilder: (_, _, _) => SearchScreen(initialQuery: query),
     transitionsBuilder: (_, a, _, child) => FadeTransition(
       opacity: CurvedAnimation(parent: a, curve: Curves.easeOut),
       child: SlideTransition(
@@ -84,8 +91,11 @@ Future<void> openSearch(BuildContext context) => Navigator.of(context, rootNavig
   ),
 );
 
-Future<void> openTemplates(BuildContext context, {String? collectionId}) =>
-    showAppSheet(context, expand: true, builder: (_) => TemplatesSheet(collectionId: collectionId));
+/// The template gallery (full screen above the tabs).
+Future<void> openTemplates(BuildContext context, {String? collectionId}) => Navigator.of(
+  context,
+  rootNavigator: true,
+).push(CupertinoPageRoute(builder: (_) => TemplateGallery(collectionId: collectionId)));
 
 Future<void> showQuickCreate(BuildContext context) => showAppSheet(context, builder: (_) => const QuickCreateSheet());
 

@@ -9,6 +9,7 @@ import '../../core/haptics.dart';
 import '../../editor/rich_text.dart';
 import '../../models/models.dart';
 import '../../navigation.dart';
+import '../../state/settings_store.dart';
 import '../../state/workspace_store.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_theme.dart';
@@ -105,6 +106,7 @@ class _TaskSheetState extends State<TaskSheet> {
         categoryId: _draft.categoryId,
         subtasks: _draft.subtasks,
         noteIds: _draft.noteIds,
+        repeat: _draft.repeat,
       );
     }
     Haptics.medium();
@@ -222,6 +224,7 @@ class _TaskSheetState extends State<TaskSheet> {
   Widget build(BuildContext context) {
     final c = context.colors;
     final store = context.watch<WorkspaceStore>();
+    final settings = context.watch<SettingsStore>();
     final col = store.collection(_draft.collectionId);
     final today = _today();
     final tomorrow = today.add(const Duration(days: 1));
@@ -266,6 +269,7 @@ class _TaskSheetState extends State<TaskSheet> {
           ),
           Expanded(
             child: ListView(
+              key: const Key('task-sheet-list'),
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               padding: const EdgeInsets.fromLTRB(AppSpace.page, 4, AppSpace.page, 40),
               children: [
@@ -305,9 +309,10 @@ class _TaskSheetState extends State<TaskSheet> {
                       final t = widget.task!;
                       if (_title.text.trim().isNotEmpty) _draft.title = _title.text.trim();
                       t.assignFrom(_draft);
-                      store.toggleTask(t);
+                      final next = store.toggleTask(t);
                       _closing = true;
-                      Navigator.pop(context);
+                      final nav = Navigator.of(context)..pop();
+                      if (next != null) showAppSnackBar(nav.context, 'Done. Next: ${Fmt.relativeDay(next)}');
                     },
                   ),
                 ],
@@ -455,13 +460,11 @@ class _TaskSheetState extends State<TaskSheet> {
                         onTap: () => _setReminder(_rounded(DateTime.now().add(const Duration(hours: 1)))),
                       ),
                       _Choice(
-                        label: _draft.due != null ? 'Due date, 9 AM' : 'Tomorrow, 9 AM',
+                        label:
+                            '${_draft.due != null ? 'Due date' : 'Tomorrow'}, ${Fmt.time(settings.reminderOn(_draft.due ?? tomorrow))}',
                         icon: CupertinoIcons.bell,
                         selected: false,
-                        onTap: () {
-                          final base = _draft.due ?? tomorrow;
-                          _setReminder(DateTime(base.year, base.month, base.day, 9));
-                        },
+                        onTap: () => _setReminder(settings.reminderOn(_draft.due ?? tomorrow)),
                       ),
                     ],
                     _Choice(
@@ -490,6 +493,28 @@ class _TaskSheetState extends State<TaskSheet> {
                     text: 'Notifications are off for this app. Turn them on in Settings to get reminders.',
                     color: Theme.of(context).colorScheme.error,
                   ),
+                if (_draft.due != null || _draft.reminder != null) ...[
+                  const _Label('Repeat'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final r in RepeatRule.values)
+                        _Choice(
+                          label: r.label,
+                          icon: r == RepeatRule.none ? null : CupertinoIcons.repeat,
+                          selected: _draft.repeat == r,
+                          onTap: () => setState(() => _draft.repeat = r),
+                        ),
+                    ],
+                  ),
+                  if (_draft.repeat != RepeatRule.none)
+                    _Hint(
+                      icon: CupertinoIcons.info,
+                      text: 'Completing this task moves it to its next date.',
+                      color: c.inkSecondary,
+                    ),
+                ],
                 const _Label('Priority'),
                 Wrap(
                   spacing: 8,

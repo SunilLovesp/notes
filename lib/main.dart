@@ -5,8 +5,8 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app.dart';
-import 'services/attachments.dart';
 import 'navigation.dart';
+import 'services/attachments.dart';
 import 'services/auth_service.dart';
 import 'services/reminders.dart';
 import 'services/sync_service.dart';
@@ -34,20 +34,34 @@ Future<void> main() async {
   final workspace = WorkspaceStore(storage)..ensureDefaultCollections();
   if (workspace.notes.isNotEmpty || workspace.tasks.isNotEmpty) workspace.ensureDefaultCategories();
 
-  // Task reminders as local notifications. Tapping one opens the task (after launch if needed).
-  String? pendingTaskId;
+  // Reminders as local notifications. Tapping one opens its task or note (after launch if
+  // needed); "Mark as Done" completes the task.
+  String? pendingOpen;
   final reminders = LocalReminderScheduler(
-    onOpenTask: (id) {
-      if (!openTaskById(id)) pendingTaskId = id;
+    onOpen: (key) {
+      if (!openReminderTarget(key)) pendingOpen = key;
     },
-  );
+    onComplete: workspace.completeFromNotification,
+  )..prefs = settings.notificationPrefs;
   try {
     await reminders.init();
     workspace.reminders = reminders;
-    reminders.syncAll(workspace.tasks);
+    await applyPendingNotificationActions(workspace);
+    workspace.resyncReminders();
   } catch (e) {
     debugPrint('Reminders unavailable: $e');
   }
+  // Re-schedule everything when notification preferences change.
+  var lastPrefs = settings.notificationPrefs;
+  settings.addListener(() {
+    final p = settings.notificationPrefs;
+    if (p.enabled != lastPrefs.enabled || p.sound != lastPrefs.sound || p.snoozeMinutes != lastPrefs.snoozeMinutes) {
+      lastPrefs = p;
+      reminders.prefs = p;
+      workspace.resyncReminders();
+    }
+  });
+
   // Converted notes (plain text → blocks) are written back in the new format.
   workspace.flush();
   Attachments.collectGarbage(workspace.referencedAttachments);
@@ -63,7 +77,18 @@ Future<void> main() async {
       child: const NotesApp(),
     ),
   );
-  if (pendingTaskId != null) {
-    WidgetsBinding.instance.addPostFrameCallback((_) => openTaskById(pendingTaskId!));
+  if (pendingOpen != null) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => openReminderTarget(pendingOpen!));
+  }
+}
+
+/// Applies "Mark as Done" actions chosen on notifications while the app wasn't running.
+Future<void> applyPendingNotificationActions(WorkspaceStore workspace) async {
+  try {
+    for (final (action, key) in await PendingActions.drain()) {
+      if (action == actionDone) workspace.completeFromNotification(key);
+    }
+  } catch (e) {
+    debugPrint('Could not apply notification actions: $e');
   }
 }
