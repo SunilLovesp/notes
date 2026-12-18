@@ -1,0 +1,792 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+
+import '../editor/block.dart';
+import '../models/models.dart';
+import 'templates.dart';
+import 'workspace_storage.dart';
+
+/// Holds all notes, tasks, collections and activity for the current workspace.
+/// Data is stored locally as JSON; frequent edits (typing) are batched so the editor stays smooth,
+/// and [flush] writes immediately (called when leaving the editor and when the app is backgrounded).
+class WorkspaceStore extends ChangeNotifier {
+  WorkspaceStore(this._storage) {
+    _load();
+  }
+
+  static const _maxActivity = 40;
+  static const _batchDelay = Duration(milliseconds: 300);
+
+  final WorkspaceStorage _storage;
+  Timer? _saveTimer;
+  bool _dirty = false;
+
+  final List<Note> notes = [];
+  final List<TaskItem> tasks = [];
+  final List<Collection> collections = [];
+  final List<Activity> activity = [];
+
+  /// How the top level of Collections is sorted.
+  FolderSort rootSort = FolderSort.manual;
+
+  /// Set once the default collections were offered, so deleted ones aren't recreated.
+  bool _defaultsCreated = false;
+  List<NoteTemplate> get templates => builtInTemplates;
+
+  // ---------- Persistence ----------
+
+  void _load() {
+    final raw = _storage.read();
+    if (raw == null) return;
+    try {
+      final j = jsonDecode(raw) as Map<String, Object?>;
+      List<Map<String, Object?>> list(String k) => ((j[k] as List?) ?? const []).cast<Map<String, Object?>>();
+      notes.addAll(list('notes').map(Note.fromJson));
+      tasks.addAll(list('tasks').map(TaskItem.fromJson));
+      collections.addAll(list('collections').map(Collection.fromJson));
+      activity.addAll(list('activity').map(Activity.fromJson));
+      rootSort = FolderSort.values.asNameMap()[j['rootSort']] ?? FolderSort.manual;
+      _defaultsCreated = j['defaultCollections'] == true;
+      _purgeExpiredTrash();
+      // Notes from before the block editor are re-saved in the new format.
+      if (list('notes').any((n) => n['blocks'] == null)) _dirty = true;
+    } catch (e) {
+      // Never overwrite data we couldn't read: set the file aside and start clean.
+      debugPrint('Failed to load workspace: $e');
+      notes.clear();
+      tasks.clear();
+      collections.clear();
+      activity.clear();
+      _storage.quarantine();
+    }
+  }
+
+  /// Records a change. Immediate changes notify and save now; others (typing) are batched.
+  void _changed({bool immediate = false}) {
+    _dirty = true;
+    _saveTimer?.cancel();
+    if (immediate) {
+      notifyListeners();
+      _save();
+    } else {
+      _saveTimer = Timer(_batchDelay, () {
+        notifyListeners();
+        _save();
+      });
+    }
+  }
+
+  void _save() {
+    if (!_dirty) return;
+    _dirty = false;
+    try {
+      _storage.write(_encode());
+    } catch (e) {
+      _dirty = true;
+      debugPrint('Failed to save workspace: $e');
+    }
+  }
+
+  String _encode() => jsonEncode({
+    'notes': notes.map((e) => e.toJson()).toList(),
+    'tasks': tasks.map((e) => e.toJson()).toList(),
+    'collections': collections.map((e) => e.toJson()).toList(),
+    'activity': activity.map((e) => e.toJson()).toList(),
+    'rootSort': rootSort.name,
+    'defaultCollections': _defaultsCreated,
+  });
+
+  /// Writes everything now. Always writes (not only when marked dirty) so nothing can be
+  /// missed when the app is about to be suspended or a screen closes.
+  void flush() {
+    if (_saveTimer?.isActive ?? false) {
+      _saveTimer!.cancel();
+      notifyListeners();
+    }
+    _dirty = true;
+    _save();
+  }
+
+  /// Every attachment file name referenced by any note (including deleted ones still restorable).
+  Set<String> get referencedAttachments => {
+    for (final n in notes)
+      for (final b in n.blocks)
+        if (b.file != null) b.file!,
+  };
+
+  void reset() {
+    _saveTimer?.cancel();
+    notes.clear();
+    tasks.clear();
+    collections.clear();
+    activity.clear();
+    rootSort = FolderSort.manual;
+    _defaultsCreated = false;
+    _dirty = true;
+    _save();
+    notifyListeners();
+  }
+
+  void _log(ActivityKind kind, String refId, String label) {
+    // Collapse repeated edits of the same item into one entry.
+    if (kind == ActivityKind.noteEdited &&
+        activity.isNotEmpty &&
+        activity.first.refId == refId &&
+        activity.first.kind != ActivityKind.taskCompleted) {
+      activity[0] = Activity(kind: activity.first.kind, refId: refId, label: label, at: DateTime.now());
+      return;
+    }
+    activity.insert(0, Activity(kind: kind, refId: refId, label: label, at: DateTime.now()));
+    if (activity.length > _maxActivity) activity.removeRange(_maxActivity, activity.length);
+  }
+
+  // ---------- Queries ----------
+
+  /// Active notes (not archived or deleted), most recently edited first.
+  List<Note> get notesByRecent =>
+      notes.where((n) => n.isActive).toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  List<Note> get pinnedNotes => notesByRecent.where((n) => n.pinned).toList();
+  List<Note> get favoriteNotes => notesByRecent.where((n) => n.favorite).toList();
+  List<Note> get archivedNotes =>
+      notes.where((n) => n.archived && !n.isTrashed).toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  List<Note> get trashedNotes =>
+      notes.where((n) => n.isTrashed).toList()..sort((a, b) => b.deletedAt!.compareTo(a.deletedAt!));
+
+  /// Activity entries, hiding ones that point at archived or deleted notes.
+  List<Activity> get visibleActivity => activity.where((a) => note(a.refId)?.isActive ?? true).toList();
+
+  /// Any note by id, including archived and deleted ones.
+  Note? note(String id) => notes.where((n) => n.id == id).firstOrNull;
+  TaskItem? task(String id) => tasks.where((t) => t.id == id).firstOrNull;
+  Collection? collection(String? id) => id == null ? null : collections.where((c) => c.id == id).firstOrNull;
+
+  /// Top-level collections in the user's chosen order (the Archive always last).
+  List<Collection> get rootCollections => childrenOf(null);
+
+  /// Sub-folders of [parentId] (null = top level), sorted by the parent's folder sort.
+  List<Collection> childrenOf(String? parentId) {
+    final sort = parentId == null ? rootSort : (collection(parentId)?.sort ?? FolderSort.manual);
+    final list = collections.where((c) => c.parentId == parentId).toList();
+    int cmp(Collection a, Collection b) {
+      if (a.isArchive != b.isArchive) return a.isArchive ? 1 : -1;
+      return switch (sort) {
+        FolderSort.manual => a.order != b.order ? a.order.compareTo(b.order) : a.createdAt.compareTo(b.createdAt),
+        FolderSort.name => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+        FolderSort.edited => lastActivity(b).compareTo(lastActivity(a)),
+        FolderSort.created => b.createdAt.compareTo(a.createdAt),
+      };
+    }
+
+    return list..sort(cmp);
+  }
+
+  Collection? get archiveCollection => collections.where((c) => c.isArchive).firstOrNull;
+
+  /// Every folder nested anywhere below [id].
+  List<Collection> descendantsOf(String id) {
+    final out = <Collection>[];
+    void walk(String p) {
+      for (final c in collections.where((c) => c.parentId == p)) {
+        out.add(c);
+        walk(c.id);
+      }
+    }
+
+    walk(id);
+    return out;
+  }
+
+  /// Folders from the top level down to [id] (inclusive).
+  List<Collection> pathOf(String? id) {
+    final out = <Collection>[];
+    var c = collection(id);
+    final seen = <String>{};
+    while (c != null && seen.add(c.id)) {
+      out.insert(0, c);
+      c = collection(c.parentId);
+    }
+    return out;
+  }
+
+  /// "Work / Meetings" — used where folders are listed flat.
+  String pathLabel(String? id) => pathOf(id).map((c) => c.name).join(' / ');
+
+  int depthOf(String id) => pathOf(id).length - 1;
+
+  /// The most recent change to anything inside a folder (for "Last edited" sorting).
+  DateTime lastActivity(Collection c) {
+    final ids = {c.id, ...descendantsOf(c.id).map((d) => d.id)};
+    var latest = c.createdAt;
+    for (final n in notes) {
+      if (ids.contains(n.collectionId) && n.isActive && n.updatedAt.isAfter(latest)) latest = n.updatedAt;
+    }
+    return latest;
+  }
+
+  /// Notes directly inside a folder, in the folder's sort order. The Archive shows archived notes.
+  List<Note> notesIn(String collectionId) {
+    final c = collection(collectionId);
+    if (c != null && c.isArchive) return archivedNotes;
+    final list = notes.where((n) => n.isActive && n.collectionId == collectionId).toList();
+    switch (c?.sort ?? FolderSort.manual) {
+      case FolderSort.manual:
+        list.sort((a, b) => a.order != b.order ? a.order.compareTo(b.order) : b.updatedAt.compareTo(a.updatedAt));
+      case FolderSort.name:
+        list.sort((a, b) => a.displayTitle.toLowerCase().compareTo(b.displayTitle.toLowerCase()));
+      case FolderSort.edited:
+        list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      case FolderSort.created:
+        list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    }
+    return list;
+  }
+
+  List<TaskItem> tasksIn(String collectionId) => tasks.where((t) => t.collectionId == collectionId).toList();
+  int itemCount(String collectionId) => notesIn(collectionId).length + tasksIn(collectionId).length;
+
+  /// Notes, tasks and folders anywhere inside [collectionId] matching [query].
+  ({List<Note> notes, List<TaskItem> tasks, List<Collection> collections}) searchIn(String collectionId, String query) {
+    final q = query.trim().toLowerCase();
+    final folder = collection(collectionId);
+    final sub = descendantsOf(collectionId);
+    final ids = {collectionId, ...sub.map((c) => c.id)};
+    final scopeNotes = folder != null && folder.isArchive
+        ? archivedNotes
+        : notesByRecent.where((n) => ids.contains(n.collectionId)).toList();
+    return (
+      notes: scopeNotes.where((n) => n.title.toLowerCase().contains(q) || n.body.toLowerCase().contains(q)).toList(),
+      tasks: tasks
+          .where(
+            (t) =>
+                ids.contains(t.collectionId) &&
+                (t.title.toLowerCase().contains(q) || t.notes.toLowerCase().contains(q)),
+          )
+          .toList(),
+      collections: sub.where((c) => c.name.toLowerCase().contains(q)).toList(),
+    );
+  }
+
+  static DateTime _day(DateTime d) => DateTime(d.year, d.month, d.day);
+
+  /// Open tasks due today or earlier, followed by tasks completed today.
+  List<TaskItem> get todayTasks {
+    final today = _day(DateTime.now());
+    final open = tasks.where((t) => !t.done && t.due != null && !_day(t.due!).isAfter(today)).toList()
+      ..sort((a, b) => a.due!.compareTo(b.due!));
+    final doneToday = tasks.where((t) => t.done && t.completedAt != null && _day(t.completedAt!) == today).toList();
+    return [...open, ...doneToday];
+  }
+
+  List<TaskItem> get upcomingReminders {
+    final now = DateTime.now();
+    return tasks.where((t) => !t.done && t.reminder != null && t.reminder!.isAfter(now)).toList()
+      ..sort((a, b) => a.reminder!.compareTo(b.reminder!));
+  }
+
+  // ---------- Notes ----------
+
+  Note createNote({String title = '', String body = '', String? emoji, String? collectionId}) {
+    final now = DateTime.now();
+    final intoArchive = collection(collectionId)?.isArchive ?? false;
+    final n = Note(
+      id: newId(),
+      title: title,
+      body: body,
+      emoji: emoji,
+      collectionId: intoArchive ? null : collectionId,
+      archived: intoArchive,
+      createdAt: now,
+      updatedAt: now,
+      order: intoArchive ? 0 : _topNoteOrder(collectionId),
+    );
+    notes.add(n);
+    _log(ActivityKind.noteCreated, n.id, n.displayTitle);
+    _changed(immediate: true);
+    return n;
+  }
+
+  Note createFromTemplate(NoteTemplate t, {String? collectionId}) =>
+      createNote(title: t.name, body: t.body, emoji: t.emoji, collectionId: collectionId);
+
+  /// Call after the editor mutates `n.blocks`. Saves are batched while typing.
+  void noteContentChanged(Note n) {
+    n.contentChanged();
+    n.updatedAt = DateTime.now();
+    _log(ActivityKind.noteEdited, n.id, n.displayTitle);
+    _changed();
+  }
+
+  /// Remembers reading position without counting as an edit.
+  void setScrollOffset(Note n, double offset) {
+    if ((n.scrollOffset - offset).abs() < 1) return;
+    n.scrollOffset = offset;
+    _dirty = true;
+  }
+
+  void updateNote(Note n, {String? title, List<Block>? blocks, String? emoji, bool clearEmoji = false}) {
+    if (title != null) n.title = title;
+    if (blocks != null) n.replaceContent(blocks);
+    if (emoji != null) n.emoji = emoji;
+    if (clearEmoji) n.emoji = null;
+    n.updatedAt = DateTime.now();
+    _log(ActivityKind.noteEdited, n.id, n.displayTitle);
+    _changed();
+  }
+
+  void renameNote(Note n, String title) {
+    final t = title.trim();
+    if (t == n.title) return;
+    updateNote(n, title: t);
+    _changed(immediate: true);
+  }
+
+  void togglePin(Note n) => setPinned([n], !n.pinned);
+  void toggleFavorite(Note n) => setFavorite([n], !n.favorite);
+  void moveNote(Note n, String? collectionId) => moveNotes([n], collectionId);
+
+  void setPinned(Iterable<Note> ns, bool pinned) {
+    for (final n in ns) {
+      n.pinned = pinned;
+    }
+    _changed(immediate: true);
+  }
+
+  void setFavorite(Iterable<Note> ns, bool favorite) {
+    for (final n in ns) {
+      n.favorite = favorite;
+    }
+    _changed(immediate: true);
+  }
+
+  /// Moves notes into a folder (null = no collection). Moving into the Archive archives them;
+  /// moving an archived note anywhere else unarchives it. Moved notes go to the top of the folder.
+  void moveNotes(Iterable<Note> ns, String? collectionId) {
+    final target = collection(collectionId);
+    if (target != null && target.isArchive) {
+      for (final n in ns) {
+        n.archived = true;
+      }
+    } else {
+      var top = _topNoteOrder(collectionId);
+      for (final n in ns.toList().reversed) {
+        if (n.collectionId != collectionId || n.archived) n.order = --top;
+        n.collectionId = collectionId;
+        n.archived = false;
+      }
+    }
+    _changed(immediate: true);
+  }
+
+  double _topNoteOrder(String? collectionId) {
+    final inFolder = notes.where((n) => n.collectionId == collectionId && n.isActive);
+    return inFolder.isEmpty ? 0 : inFolder.map((n) => n.order).reduce((a, b) => a < b ? a : b) - 1;
+  }
+
+  /// Drag-and-drop reordering: puts [n] just before or after [target] in the same folder,
+  /// switching the folder to manual sorting so the new position sticks.
+  void reorderNote(Note n, Note target, {required bool before}) {
+    final folderId = target.collectionId;
+    final folder = collection(folderId);
+    if (folder != null && folder.sort != FolderSort.manual) _freezeNoteOrder(folder);
+    final siblings = notesIn(folderId ?? '').where((x) => x.id != n.id).toList();
+    final i = siblings.indexOf(target);
+    if (i < 0) return;
+    final prev = before ? (i > 0 ? siblings[i - 1] : null) : target;
+    final next = before ? target : (i + 1 < siblings.length ? siblings[i + 1] : null);
+    n.collectionId = folderId;
+    n.archived = false;
+    n.order = _between(prev?.order, next?.order);
+    _changed(immediate: true);
+  }
+
+  /// Turns the current displayed order into manual positions.
+  void _freezeNoteOrder(Collection folder) {
+    for (final (i, x) in notesIn(folder.id).indexed) {
+      x.order = i.toDouble();
+    }
+    folder.sort = FolderSort.manual;
+  }
+
+  static double _between(double? a, double? b) {
+    if (a == null && b == null) return 0;
+    if (a == null) return b! - 1;
+    if (b == null) return a + 1;
+    return (a + b) / 2;
+  }
+
+  /// Copies notes next to the originals. Copies start unpinned so they don't crowd the top.
+  List<Note> duplicateNotes(Iterable<Note> ns) {
+    final now = DateTime.now();
+    final copies = [
+      for (final n in ns)
+        Note(
+          id: newId(),
+          title: n.title.trim().isEmpty ? '' : '${n.title.trim()} copy',
+          blocks: [for (final b in n.blocks) b.copy(newIdentity: true)],
+          emoji: n.emoji,
+          collectionId: n.collectionId,
+          favorite: n.favorite,
+          createdAt: now,
+          updatedAt: now,
+        ),
+    ];
+    notes.addAll(copies);
+    for (final c in copies) {
+      _log(ActivityKind.noteCreated, c.id, c.displayTitle);
+    }
+    _changed(immediate: true);
+    return copies;
+  }
+
+  void setArchived(Iterable<Note> ns, bool archived) {
+    for (final n in ns) {
+      n.archived = archived;
+    }
+    _changed(immediate: true);
+  }
+
+  /// Moves notes to Recently Deleted, where they can be restored for [trashRetention].
+  void trashNotes(Iterable<Note> ns) {
+    final now = DateTime.now();
+    for (final n in ns) {
+      n.deletedAt = now;
+    }
+    _changed(immediate: true);
+  }
+
+  void restoreNotes(Iterable<Note> ns) {
+    for (final n in ns) {
+      n.deletedAt = null;
+    }
+    _changed(immediate: true);
+  }
+
+  void deleteNotesPermanently(Iterable<Note> ns) {
+    final ids = ns.map((n) => n.id).toSet();
+    notes.removeWhere((n) => ids.contains(n.id));
+    activity.removeWhere((a) => ids.contains(a.refId));
+    _changed(immediate: true);
+  }
+
+  void emptyTrash() => deleteNotesPermanently(trashedNotes);
+
+  static const trashRetention = Duration(days: 30);
+
+  /// Days left before a deleted note is purged.
+  int daysLeftInTrash(Note n) =>
+      n.deletedAt == null ? 0 : (trashRetention - DateTime.now().difference(n.deletedAt!)).inDays.clamp(0, 30);
+
+  void _purgeExpiredTrash() {
+    final cutoff = DateTime.now().subtract(trashRetention);
+    final expired = notes.where((n) => n.deletedAt != null && n.deletedAt!.isBefore(cutoff)).map((n) => n.id).toSet();
+    if (expired.isEmpty) return;
+    notes.removeWhere((n) => expired.contains(n.id));
+    activity.removeWhere((a) => expired.contains(a.refId));
+  }
+
+  /// Notes opened via quick-create and left empty are discarded rather than cluttering any list.
+  void discardIfEmpty(Note n) {
+    if (n.isEmpty && notes.contains(n)) deleteNotesPermanently([n]);
+  }
+
+  // ---------- Tasks ----------
+
+  TaskItem createTask({
+    required String title,
+    String notes = '',
+    DateTime? due,
+    DateTime? reminder,
+    TaskPriority priority = TaskPriority.none,
+    String? collectionId,
+  }) {
+    final t = TaskItem(
+      id: newId(),
+      title: title,
+      notes: notes,
+      due: due,
+      reminder: reminder,
+      priority: priority,
+      collectionId: collectionId,
+      createdAt: DateTime.now(),
+    );
+    tasks.add(t);
+    _log(ActivityKind.taskCreated, t.id, t.title);
+    _changed(immediate: true);
+    return t;
+  }
+
+  void updateTask(TaskItem t) => _changed(immediate: true);
+
+  void toggleTask(TaskItem t) {
+    t.done = !t.done;
+    t.completedAt = t.done ? DateTime.now() : null;
+    if (t.done) _log(ActivityKind.taskCompleted, t.id, t.title);
+    _changed(immediate: true);
+  }
+
+  void deleteTask(TaskItem t) {
+    tasks.remove(t);
+    activity.removeWhere((a) => a.refId == t.id);
+    _changed(immediate: true);
+  }
+
+  // ---------- Collections ----------
+
+  Collection createCollection({
+    required String name,
+    String emoji = '📁',
+    int colorIndex = 0,
+    String? parentId,
+    CollectionKind kind = CollectionKind.normal,
+  }) {
+    // Nothing can be nested inside the Archive.
+    if (collection(parentId)?.isArchive ?? false) parentId = null;
+    final siblings = collections.where((c) => c.parentId == parentId && !c.isArchive);
+    final c = Collection(
+      id: newId(),
+      name: name,
+      emoji: emoji,
+      colorIndex: colorIndex,
+      parentId: parentId,
+      kind: kind,
+      order: siblings.isEmpty ? 0 : siblings.map((c) => c.order).reduce((a, b) => a > b ? a : b) + 1,
+      createdAt: DateTime.now(),
+    );
+    collections.add(c);
+    _log(ActivityKind.collectionCreated, c.id, c.name);
+    _changed(immediate: true);
+    return c;
+  }
+
+  void updateCollection(Collection c, {String? name, String? emoji, int? colorIndex}) {
+    if (name != null && name.trim().isNotEmpty) c.name = name.trim();
+    if (emoji != null) c.emoji = emoji;
+    if (colorIndex != null) c.colorIndex = colorIndex;
+    _changed(immediate: true);
+  }
+
+  void toggleCollectionFavorite(Collection c) {
+    c.favorite = !c.favorite;
+    _changed(immediate: true);
+  }
+
+  List<Collection> get favoriteCollections =>
+      collections.where((c) => c.favorite).toList()..sort((a, b) => pathLabel(a.id).compareTo(pathLabel(b.id)));
+
+  /// Sets how a folder (or the top level, when [c] is null) sorts its contents.
+  void setFolderSort(Collection? c, FolderSort sort) {
+    if (c == null) {
+      if (sort == FolderSort.manual && rootSort != FolderSort.manual) _freezeFolderOrder(null);
+      rootSort = sort;
+    } else {
+      if (sort == FolderSort.manual && c.sort != FolderSort.manual) {
+        _freezeFolderOrder(c.id);
+        _freezeNoteOrder(c);
+      }
+      c.sort = sort;
+    }
+    _changed(immediate: true);
+  }
+
+  void _freezeFolderOrder(String? parentId) {
+    for (final (i, x) in childrenOf(parentId).indexed) {
+      x.order = i.toDouble();
+    }
+  }
+
+  /// Whether [c] may be moved into [parentId] (not into itself, a descendant, or the Archive).
+  bool canMoveCollection(Collection c, String? parentId) {
+    if (c.isArchive) return false;
+    if (parentId == null) return true;
+    if (parentId == c.id) return false;
+    final target = collection(parentId);
+    if (target == null || target.isArchive) return false;
+    return !descendantsOf(c.id).any((d) => d.id == parentId);
+  }
+
+  /// Moves a folder (with everything inside it) under [parentId]; null = top level.
+  bool moveCollection(Collection c, String? parentId) {
+    if (!canMoveCollection(c, parentId)) return false;
+    if (c.parentId == parentId) return true;
+    final siblings = collections.where((x) => x.parentId == parentId && !x.isArchive && x.id != c.id);
+    c.parentId = parentId;
+    c.order = siblings.isEmpty ? 0 : siblings.map((x) => x.order).reduce((a, b) => a > b ? a : b) + 1;
+    _changed(immediate: true);
+    return true;
+  }
+
+  /// Drag-and-drop reordering: places [c] before or after [target] among target's siblings.
+  bool reorderCollection(Collection c, Collection target, {required bool before}) {
+    if (c.id == target.id || target.isArchive || !canMoveCollection(c, target.parentId)) return false;
+    final parentId = target.parentId;
+    final parent = collection(parentId);
+    if (parent == null ? rootSort != FolderSort.manual : parent.sort != FolderSort.manual) {
+      _freezeFolderOrder(parentId);
+      if (parent == null) {
+        rootSort = FolderSort.manual;
+      } else {
+        parent.sort = FolderSort.manual;
+      }
+    }
+    final siblings = childrenOf(parentId).where((x) => x.id != c.id && !x.isArchive).toList();
+    final i = siblings.indexOf(target);
+    final prev = before ? (i > 0 ? siblings[i - 1] : null) : target;
+    final next = before ? target : (i + 1 < siblings.length ? siblings[i + 1] : null);
+    c.parentId = parentId;
+    c.order = _between(prev?.order, next?.order);
+    _changed(immediate: true);
+    return true;
+  }
+
+  /// Deletes a folder and its sub-folders.
+  ///
+  /// With [keepContents], notes and tasks move up to the parent folder. Otherwise notes go to
+  /// Recently Deleted and tasks are removed. Returns a function that undoes the deletion.
+  VoidCallback deleteCollection(Collection c, {bool keepContents = true}) {
+    if (c.isArchive) return () {};
+    final removed = [c, ...descendantsOf(c.id)];
+    final ids = removed.map((e) => e.id).toSet();
+    final noteState = {
+      for (final n in notes.where((n) => ids.contains(n.collectionId))) n: (n.collectionId, n.deletedAt),
+    };
+    final removedTasks = tasks.where((t) => ids.contains(t.collectionId)).toList();
+    final taskState = {for (final t in removedTasks) t: t.collectionId};
+    final removedActivity = activity.where((a) => ids.contains(a.refId)).toList();
+
+    collections.removeWhere((e) => ids.contains(e.id));
+    final now = DateTime.now();
+    for (final n in noteState.keys) {
+      // Deleted notes keep a valid home in case they're restored from Recently Deleted later.
+      n.collectionId = c.parentId;
+      if (!keepContents) n.deletedAt ??= now;
+    }
+    if (keepContents) {
+      for (final t in removedTasks) {
+        t.collectionId = c.parentId;
+      }
+    } else {
+      tasks.removeWhere(removedTasks.contains);
+    }
+    activity.removeWhere((a) => ids.contains(a.refId));
+    _changed(immediate: true);
+
+    return () {
+      collections.addAll(removed.where((r) => !collections.contains(r)));
+      for (final e in noteState.entries) {
+        e.key.collectionId = e.value.$1;
+        e.key.deletedAt = e.value.$2;
+      }
+      for (final e in taskState.entries) {
+        if (!tasks.contains(e.key)) tasks.add(e.key);
+        e.key.collectionId = e.value;
+      }
+      activity.addAll(removedActivity.where((a) => !activity.contains(a)));
+      _changed(immediate: true);
+    };
+  }
+
+  static const defaultCollections = [
+    ('Personal', '🌿', 0),
+    ('Work', '💼', 1),
+    ('Projects', '🚀', 3),
+    ('Ideas', '💡', 2),
+    ('Study', '🎓', 4),
+    ('Journal', '📓', 5),
+  ];
+
+  /// Makes sure the default collections exist (once — deleted defaults aren't recreated) and that
+  /// the built-in Archive always exists.
+  void ensureDefaultCollections() {
+    var changed = false;
+    if (!_defaultsCreated) {
+      for (final (name, emoji, color) in defaultCollections) {
+        final exists = collections.any((c) => c.parentId == null && c.name.toLowerCase() == name.toLowerCase());
+        if (!exists) {
+          createCollection(name: name, emoji: emoji, colorIndex: color);
+        }
+      }
+      _defaultsCreated = true;
+      changed = true;
+    }
+    if (archiveCollection == null) {
+      // An existing folder named "Archive" becomes a normal folder; the built-in one is added.
+      createCollection(name: 'Archive', emoji: '🗄️', colorIndex: 8, kind: CollectionKind.archive);
+      changed = true;
+    }
+    if (changed) _changed(immediate: true);
+  }
+
+  // ---------- Search ----------
+
+  ({List<Note> notes, List<TaskItem> tasks, List<Collection> collections}) search(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return (notes: <Note>[], tasks: <TaskItem>[], collections: <Collection>[]);
+    return (
+      notes: notesByRecent.where((n) => n.title.toLowerCase().contains(q) || n.body.toLowerCase().contains(q)).toList(),
+      tasks: tasks.where((t) => t.title.toLowerCase().contains(q) || t.notes.toLowerCase().contains(q)).toList(),
+      collections: collections.where((c) => c.name.toLowerCase().contains(q)).toList(),
+    );
+  }
+
+  // ---------- Starter content ----------
+
+  /// Gives a new workspace the default collections and a few example items.
+  void seedStarterContent() {
+    ensureDefaultCollections();
+    if (notes.isNotEmpty || tasks.isNotEmpty) return;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    Collection named(String n) => collections.firstWhere((c) => c.name == n, orElse: () => createCollection(name: n));
+    final personal = named('Personal');
+    final work = named('Work');
+    final ideasFolder = named('Ideas');
+
+    final welcome = createNote(
+      title: 'Welcome to your workspace',
+      emoji: '👋',
+      body:
+          'This is a calm place for your notes, tasks and ideas.\n\n'
+          '# Getting started\n'
+          '- Tap + anywhere to capture something new\n'
+          '- Pin notes you return to often\n'
+          '- Star favorites to find them from Home\n'
+          '- Long-press Home sections to customize your dashboard\n',
+      collectionId: personal.id,
+    );
+    welcome.pinned = true;
+
+    final ideas = createNote(
+      title: 'Ideas',
+      emoji: '💡',
+      body: 'A running list of things worth exploring.\n\n- Weekend trip to the coast\n- Learn to make sourdough',
+      collectionId: ideasFolder.id,
+    );
+    ideas.favorite = true;
+
+    createNote(
+      title: 'Q1 planning',
+      emoji: '🎯',
+      body: '# Goals\n- Ship the redesign\n- Hire two engineers\n\n# Risks\n- Timeline is tight',
+      collectionId: work.id,
+    );
+
+    createTask(title: 'Review this week\'s priorities', due: today, priority: TaskPriority.high, collectionId: work.id);
+    createTask(title: 'Water the plants', due: today, collectionId: personal.id);
+    createTask(
+      title: 'Call the dentist',
+      due: today.add(const Duration(days: 1)),
+      reminder: today.add(const Duration(days: 1, hours: 10)),
+      collectionId: personal.id,
+    );
+    createTask(
+      title: 'Prepare team sync agenda',
+      due: today.add(const Duration(days: 2)),
+      reminder: today.add(const Duration(days: 2, hours: 9)),
+      priority: TaskPriority.medium,
+      collectionId: work.id,
+    );
+    _changed(immediate: true);
+  }
+}

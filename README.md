@@ -1,0 +1,81 @@
+# Notes
+
+A minimalist, Notion-inspired notes and tasks app for iOS, built with Flutter.
+
+## Run
+
+```sh
+flutter pub get
+flutter run            # pick an iOS simulator or device
+flutter test
+```
+
+## Structure
+
+```
+lib/
+  main.dart, app.dart          entry point, theme + onboarding/shell switch
+  theme/                       palette, accent colours, SF Pro type ramp, ThemeData
+  models/                      Note, TaskItem, Collection, Activity, DashboardSection
+  state/                       SettingsStore (prefs, account, dashboard layout), WorkspaceStore (data)
+  services/                    Sign in with Apple, iCloud sync status
+  navigation.dart              how notes, tasks, sheets and search are opened
+  widgets/                     cards, grouped lists, item rows, pickers
+  features/
+    onboarding/                welcome → intro → account → workspace → theme → iCloud → privacy
+    shell/                     tab bar + floating quick-create button
+    home/                      dashboard + customize sheet
+    notes/ tasks/ collections/ settings/ search/ templates/ quick_create/
+```
+
+Settings live in `shared_preferences`. The workspace (notes, tasks, collections) is a JSON file in
+Application Support, written atomically (temp file + rename). Typing is saved in 300 ms batches, and
+everything is written immediately when you leave a note or the app goes to the background. If the
+file can't be read it is set aside (`workspace.json.corrupt-…`), never overwritten. Images, files
+and audio are copied into `Application Support/attachments`; unreferenced files are removed at startup.
+
+### Block editor (`lib/editor/`)
+
+- `block.dart` – 18 block types, the `Block` model, Markdown import/export (previews, search, paste).
+- `rich_text.dart` – per-character formatting (bold, italic, underline, strikethrough, inline code,
+  9 text colours, 9 highlights, links) stored as compact runs.
+- `block_text_controller.dart` – a `TextEditingController` that keeps formatting in step with edits.
+  Each field starts with an invisible zero-width character so Backspace at the start of a block can
+  be detected on iOS.
+- `document_controller.dart` – structure, focus, slash menu, Markdown shortcuts and undo/redo.
+- `block_widgets.dart`, `media_blocks.dart`, `editor_toolbar.dart`, `editor_actions.dart` – UI.
+
+Typing shortcuts: `# `, `## `, `### `, `- `, `1. `, `[] `, `> ` and ```` ``` ```` at the start of a line.
+
+### Folders and collections (`lib/features/collections/`)
+
+- Default collections: Personal, Work, Projects, Ideas, Study, Journal, plus a built-in **Archive**.
+  The Archive *is* the notes archive: moving a note into it archives the note; it can't be deleted,
+  renamed, moved or nested into. Defaults are created once; deleted ones aren't recreated.
+- Folders nest to any depth. Move, rename, delete (keep or delete contents, with Undo), favorite,
+  emoji icon and 9 colours. Each folder has its own sort (Manual, Name, Last edited, Date created)
+  and search that covers sub-folders.
+- Drag and drop: long-press a folder or note and drop it on the middle of a folder to move it in,
+  or near a row's top/bottom edge to reorder (this switches that folder to Manual sorting). A banner
+  appears while dragging for moving an item up a level. A long press without moving opens the menu.
+  VoiceOver users get Move up / Move down / Folder options actions instead.
+
+### Notes management
+
+- Long-press a note: Rename, Pin, Favorite, Duplicate, Move, Archive, Select, Delete.
+- Swipe right to archive, left to delete. Delete, archive, move and duplicate can all be undone from the toast.
+- Deleted notes go to **Recently Deleted** (bottom of the Notes tab) and are purged after 30 days.
+- **Select Notes** (⋯ menu, or long-press → Select) for bulk pin, favorite, move, duplicate, archive and delete.
+- List/grid toggle, plus **View options** for sort (last edited, created, title A–Z / Z–A) and filters
+  (collection including sub-folders, last edited). Sort order and layout are remembered.
+
+## Setup still required in Xcode
+
+- **Sign in with Apple:** open `ios/Runner.xcworkspace`, select the Runner target →
+  Signing & Capabilities → add **Sign In with Apple**, and pick a team whose App ID has it enabled.
+  Without it, the button shows an error and Guest mode still works.
+- **iCloud sync:** the onboarding step and the Settings switch save the user's choice, but no data
+  is synced yet. Real sync needs the iCloud (CloudKit) capability plus a CloudKit bridge that
+  pushes and pulls the workspace JSON (`lib/services/sync_service.dart`).
+- **Reminders** are shown in the app but don't yet schedule system notifications
+  (e.g. with `flutter_local_notifications`).
